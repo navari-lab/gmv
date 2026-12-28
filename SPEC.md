@@ -87,7 +87,11 @@ inline constexpr bool is_gpu_aligned_v =
 
 ---
 
-## 4. Two-Tier `xsimd` Execution Architecture
+## 4. Scalar and two-tier xsimd execution
+
+The library selects a backend at compile time. A forced scalar build or a target without compatible xsimd support uses portable C++17 arithmetic, four-component Tier A storage and one entity per Tier B iteration. The scalar profile omits xsimd. Every translation unit in a binary must use consistent feature flags and include paths. Both backends share the public layout and mathematical contract.
+
+The following widths apply when SIMD is enabled.
 
 | Tier | Header(s) | SIMD Width | Data Layout | Purpose |
 | --- | --- | --- | --- | --- |

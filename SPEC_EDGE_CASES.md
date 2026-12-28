@@ -32,3 +32,11 @@ Use absolute errors up to `1e-5` for ordinary inputs and `1e-4` for inverse and 
 - **Storage**. Index only valid components. Verify the byte layout by copying the object representation. `value_ptr` points to the first float. Use the object address and byte count for uploads. Keep vec3 out of uniform and storage blocks. The alignment trait checks the outer type only.
 - **Batch arrays**. Zero count accepts null pointers. Otherwise each input covers count floats and output spans are disjoint from inputs and each other. Test offset arrays, single elements, exact SIMD widths and partial tails. Planes have finite unit normals. A sphere tangent to any plane remains visible. Negative or nonfinite radii and nonfinite positions are culled. Compare every result against scalar calculations on at least 10,000 entities.
 - **Debug checks**. Exercise assertions in isolated processes. Release tests check the fallback matrices directly. Run the sanitizer preset with precise floating-point semantics.
+
+## Backend parity
+
+Run the same suite with `scalar` and each available ISA preset. Compare all four-lane component layouts, transformation results and fallback outcomes. The scalar build reports one batch lane. The SIMD build processes a scalar remainder for incomplete vectors.
+
+For visibility, evaluate the float products in XYZ order, add the plane offset last and include equality at the radius boundary. The test uses `(0.6, 0.8, 0, 4)`, center `(-3, -4, 0)`, and radii 1 and the preceding float. All sixteen four-bit visibility patterns must survive packing, including at offset addresses. Scalar and vector loops use precise operations for this comparison. The benchmark checks both asymmetric side planes with a +Z/−Z depth pair and a dense set of six oblique normals. The general-frustum parity test compares 1,031 output bytes per shape to one-sphere calls, including the scalar remainder, invalid lanes and tangent spheres.
+
+For TRS and distance, exercise counts 0 through 35 with one-float offsets. Verify the neighboring sentinels and compare the written coefficients against single-transform and double-precision results. Test normalized quaternions, finite position inputs and representable outputs.

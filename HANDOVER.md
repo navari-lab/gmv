@@ -1,39 +1,36 @@
-# Astra 6.3 handover
+# RC1 backend handover
 
-## Start here
+Read [SPEC.md](SPEC.md) and [SPEC_EDGE_CASES.md](SPEC_EDGE_CASES.md) before changing the implementation. [README.md](README.md) lists the build, test, dependency and distribution commands.
 
-Continue from the existing working tree. Read [SPEC.md](SPEC.md), then [SPEC_EDGE_CASES.md](SPEC_EDGE_CASES.md) before changing code. The [README](README.md) has the configured build commands. The five public headers and test suite already implement the RC1 contract.
+## Implementation
 
-The current backend uses xsimd with four lanes for Tier A and native width for Tier B. Batch loops have scalar tails. The next phase needs a complete scalar backend and measured, platform-specific SIMD optimization.
+- [Backend selection](inc/gmv/detail/backend.h) chooses a fixed four-component implementation for Tier A. The scalar preset works without xsimd. The default direct-include path falls back automatically if compatible headers or SIMD support are absent. Compile all translation units with the same backend, ISA and precise floating-point options.
+- [Batch kernels](inc/gmv/gmv_batch.h) use a single-entity scalar loop or native-width SIMD with a scalar remainder. The four-lane TRS path copies translations separately. Wider kernels store translations with each block. Unit quaternion components are doubled once per entity.
+- Sphere culling recognizes paired XYZ bounds, reuses projections for opposing normals and handles general six-plane frusta. Ordered float arithmetic keeps boundary comparisons consistent. Eight-lane blocks can reject the whole group after the first plane pair. Mask output uses four-bit expansion, AVX-512 byte masks where available, NEON narrowing or SVE narrowing stores.
+- [Parity tests](tests/test_gmv_edges.cc) cover all four-bit visibility patterns, oblique tangency, invalid input, offset buffers and scalar remainders. [The benchmark](tools/benchmark.cc) validates all three kernels against independent scalar calculations. Run it from the matching build preset with `--target benchmark`.
 
-## Verified Windows baseline
+## Local results
 
-MSVC x64 passed `windows-msvc`, `debug`, `sanitize`, `sse42`, `avx2` and `avx512` with CTest. The batch benchmark checked 100,003 entities with 4, 8 and 16 lanes. The distribution headers compiled independently under MSVC C++17 with `/W4 /WX /permissive-`. The cleanup script was exercised in a fixture with an unrelated directory present.
+MSVC x64 C++17 passed CTest in `scalar`, `windows-msvc`, `sse42`, `avx2`, `avx512`, `debug` and `sanitize`. The standalone scalar consumer compiled without xsimd. The Debug assertion probes run in isolated processes with CRT abort dialogs disabled. The wrapper rejects timeouts.
 
-Debug assertions run in isolated processes. The Windows test probe disables CRT abort dialogs and the wrapper rejects timeouts. Preserve the Release fallback checks when modifying these paths.
+The separate scalar ASan run also passed. Reproduce it with the following commands.
 
-The Windows sanitizer profile runs ASan. Combined ASan and UBSan, Linux, macOS, Android, iOS, ARM64 and SVE execution remain open. VS Code task definitions were checked as JSON. Running them in the editor remains open.
+```sh
+cmake --preset sanitize -B builds/scalar-asan -DGMV_ISA=scalar
+cmake --build builds/scalar-asan
+ctest --test-dir builds/scalar-asan --output-on-failure
+```
 
-## Next phase
+### Benchmark measurements
 
-1. **Reproduce the baseline.** Run the host preset and benchmark before modifying code. Record compiler, ISA, lane count and timings. Use [test_gmv_oracle.cc](tests/test_gmv_oracle.cc) for independent math, [test_gmv_glm.cc](tests/test_gmv_glm.cc) for coordinate-conditioned comparisons and [test_gmv_edges.cc](tests/test_gmv_edges.cc) for gmv-specific outcomes.
-2. **Implement scalar fallback.** Support a forced scalar build and automatic fallback when no compatible SIMD backend is available. Keep the public type layout, names, indexing, projection conventions and batch interfaces identical. Make a scalar-only build work without xsimd headers. Cover all Tier A operations and all three batch kernels. Isolate backend selection consistently across translation units.
-3. **Establish parity.** Run the same suite on scalar and SIMD builds. Compare visibility bytes exactly, including tangency on oblique planes, invalid spheres and tails. Check threshold boundaries, overflow and zero count. Use the documented tolerances for floating-point math. Exercise unaligned buffers and odd counts with sanitizers.
-4. **Optimize by measurement.** Profile x86 SSE4.2, AVX2 and AVX-512, then ARM64 NEON and fixed-width SVE. Keep Tier A at four float lanes and Tier B native. Avoid unsupported ISA instructions on baseline hosts. Measure aligned and offset inputs, different visibility rates and sizes from single elements to large ECS batches. Keep improvements backed by repeated Release runs on the intended hardware. Start with [benchmark.cc](tools/benchmark.cc).
-5. **Verify other platforms.** Use the matching configure, build and test presets. Run `sanitize` with GCC or Clang for the combined ASan and UBSan gate. On Android set `ANDROID_NDK_HOME`, select an authorized adb device and run `ctest --preset android-arm64`. On macOS use a booted arm64 simulator for `ctest --preset ios-simulator`. For physical iOS, build `ios-arm64` and use a locally signed host to run the suites. Keep signing and device settings local. Record unavailable hardware as pending.
-6. **Update the reference.** Document backend selection, any contract clarifications and actual platform results. Recheck the public headers, dependency downloads, `dist` output and VS Code tasks. Keep reproducible tooling under `tools/` and scratch work under `tmp/`.
+See [BENCHMARKS.md](BENCHMARKS.md) for the original x86 comparison and the AVX-512 follow-up. The current AVX-512 culling loop chains comparisons in mask registers and detects an exact +Z/−Z depth pair independently of the side planes. The benchmark includes six fully oblique planes to exercise the unrestricted path.
 
-## Commit boundaries for the owner
+## Remaining platform work
 
-The working tree is unstaged. The owner will create and sign the commits. Suggested phases follow.
-
-1. Define the RC1 contract and edge-case reference.
-2. Harden the five public headers and implement batch TRS.
-3. Add scalar oracles, GLM comparisons, assertion tests and the batch benchmark.
-4. Add CMake profiles, dependency management, mobile runners, VS Code tasks and the README.
-5. Add scalar fallback and parity tests.
-6. Optimize individual ISA paths with benchmark evidence and update verification records.
+- Use `linux-gcc`, `macos-arm64`, `arm64` and `sve` on compatible hosts. Check the reported backend and lane count. The SVE preset assumes 256-bit vectors. Repeat with `-DGMV_ISA=scalar` in a separate build directory. Run `sanitize` with GCC or Clang for ASan and UBSan.
+- Use `android-arm64` with the NDK and an authorized adb device, then `ctest --preset android-arm64`. Use `ios-simulator` with a booted arm64 simulator, then `ctest --preset ios-simulator`. Build `ios-arm64` and use a locally signed host for physical device runs.
+- ARM and mobile paths await compilation, execution and timing on those targets. Confirm the NEON and SVE visibility stores with mixed masks and offset buffers. Validate VS Code tasks interactively on the intended hosts.
 
 ## Stop point
 
-Stop after the scalar and optimized paths pass the available gates and the handover records the results and outstanding platform checks. If a required device or toolchain is unavailable, finish the independent checks and identify the exact pending preset. Leave the working tree for owner review and signing. Stop before commits, tags, publication or a version change.
+Leave source, tests, tools and documentation for owner review and signing. Include the entire `inc/gmv` tree, including `detail/backend.h`, when staging the implementation. The owner controls commits, tags and publication. Keep RC1 until the remaining platform gates have results.
