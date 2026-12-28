@@ -10,6 +10,10 @@
 [![SIMD: SSE, AVX2, AVX-512, NEON, SVE, WebAssembly](https://img.shields.io/badge/SIMD-SSE%20%7C%20AVX2%20%7C%20AVX--512%20%7C%20NEON%20%7C%20SVE%20%7C%20WebAssembly-6F42C1)](#backends)
 [![Platforms: Windows, Linux, macOS, Android, iOS, WebAssembly](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android%20%7C%20iOS%20%7C%20WebAssembly-555555)](#profiles)
 
+A Mathlib that targets for strictly Vulkan 1.1 & cross-platforms native C++17 math library powered by xsimd,  
+built to eliminate OpenGL legacy baggage, macro footguns (GLM_FORCE_*), and std140/std430 silent padding bugs    
+across cross-platform engines (Windows, Linux, Android, macOS, and future WebGPU/WGSL targets).  
+
 **1.0.0-RC1** is a header-only C++17 math library for Vulkan 1.1 and later. It supports xsimd for four-lane vector math and native-width batch kernels, plus a portable scalar backend. The public API lives in five `.h` files under `inc/gmv`.
 
 ## Features
