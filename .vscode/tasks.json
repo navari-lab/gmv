@@ -1,0 +1,58 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "gmv: Configure and fetch",
+      "type": "cmake",
+      "command": "configure",
+      "preset": "${command:cmake.activeConfigurePresetName}"
+    },
+    {
+      "label": "gmv: Build dependencies",
+      "type": "cmake",
+      "command": "build",
+      "preset": "${command:cmake.activeBuildPresetName}",
+      "targets": ["build-deps"],
+      "dependsOn": "gmv: Configure and fetch"
+    },
+    {
+      "label": "gmv: Clean dependencies",
+      "type": "process",
+      "command": "cmake",
+      "args": ["-P", "${workspaceFolder}/tools/clean-deps.cmake"],
+      "problemMatcher": []
+    },
+    {
+      "label": "gmv: Build",
+      "type": "cmake",
+      "command": "build",
+      "preset": "${command:cmake.activeBuildPresetName}",
+      "dependsOn": "gmv: Configure and fetch",
+      "group": {"kind": "build", "isDefault": true}
+    },
+    {
+      "label": "gmv: Test",
+      "type": "cmake",
+      "command": "test",
+      "preset": "${command:cmake.activeTestPresetName}",
+      "dependsOn": "gmv: Build",
+      "group": {"kind": "test", "isDefault": true}
+    },
+    {
+      "label": "gmv: Benchmark",
+      "type": "cmake",
+      "command": "build",
+      "preset": "${command:cmake.activeBuildPresetName}",
+      "targets": ["benchmark"],
+      "dependsOn": "gmv: Configure and fetch"
+    },
+    {
+      "label": "gmv: Stage distribution",
+      "type": "cmake",
+      "command": "build",
+      "preset": "${command:cmake.activeBuildPresetName}",
+      "targets": ["dist"],
+      "dependsOn": "gmv: Configure and fetch"
+    }
+  ]
+}

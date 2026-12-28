@@ -1,0 +1,34 @@
+# gmv 1.0.0-RC1 edge cases and test reference
+
+The expected results below define the RC tests. GLM 1.0.1 supplies a second reference for valid inputs. The independent scalar oracle in [test_gmv_oracle.cc](tests/test_gmv_oracle.cc) uses double precision. [test_gmv_glm.cc](tests/test_gmv_glm.cc) compares valid results against GLM. [test_gmv_edges.cc](tests/test_gmv_edges.cc) covers gmv fallbacks and boundary conditions.
+
+## Coordinate conversion for GLM tests
+
+Use explicit `glm::lookAtRH`, `glm::perspectiveRH_ZO`, `glm::infinitePerspectiveRH_ZO` and `glm::orthoRH_ZO`. Pass radians, keep +Y up, and use column vectors with forward along −Z. Compare `m[column][row]` directly. Vulkan applies the Y flip through the viewport. [GLM view](https://github.com/g-truc/glm/blob/1.0.1/glm/ext/matrix_transform.inl#L136) · [GLM clip space](https://github.com/g-truc/glm/blob/1.0.1/glm/ext/matrix_clip_space.inl)
+
+For Reverse-Z, transform the double-precision GLM matrix by setting `m[c][2] = m[c][3] - m[c][2]` for each column. This implements `z' = w - z` before the perspective divide. Check both coefficients and depth at the near plane, an interior point and the far plane. For infinite Reverse-Z, check the limit using a large finite distance.
+
+Construct GLM quaternions with `glm::dquat(q.w, q.x, q.y, q.z)` under default settings. Read components by name. Use an asymmetric unit quaternion to detect component swaps. For shortest-arc interpolation compare the signed result against the hemisphere of the first operand. [GLM quaternion declaration](https://github.com/g-truc/glm/blob/1.0.1/glm/detail/type_quat.hpp) · [GLM rotation conversion](https://github.com/g-truc/glm/blob/1.0.1/glm/gtc/quaternion.inl)
+
+Use absolute errors up to `1e-5` for ordinary inputs and `1e-4` for inverse and slerp. Check finiteness before any tolerance comparison. Check exact fallback values, visibility bytes and ABI separately. Use scale-aware comparisons for large values and well-conditioned matrices for numerical accuracy tests.
+
+## GLM behavior and gmv expectations
+
+| Operation | GLM 1.0.1 behavior | gmv test cases |
+| --- | --- | --- |
+| Vector normalization | Scales by reciprocal square root of the squared norm. Zero has no defined direction. [Source](https://github.com/g-truc/glm/blob/1.0.1/glm/detail/func_geometric.inl#L81) | For vec3 and vec4, zero, subnormal and squared length ≤ `1e-12f` return zero. Just above the cutoff, expect unit length. Test large finite components whose squares overflow float. |
+| Quaternion normalization | Nonpositive length gives identity. [Source](https://github.com/g-truc/glm/blob/1.0.1/glm/ext/quaternion_geometric.inl) | Zero and squared length ≤ `1e-12f` produce `(0,0,0,1)`. Test a large finite quaternion and signed components. |
+| View | Normalizes the forward vector and its cross product with up. [Source](https://github.com/g-truc/glm/blob/1.0.1/glm/ext/matrix_transform.inl#L136) | Coincident or near-coincident eye and target return identity. For zero up or `abs(dot(f, normalize(up))) > 0.9999f`, use +Z when `abs(f.z) < 0.9f` and +X otherwise. Test both signs, orthonormality, eye at origin and target on −Z. |
+| Slerp | Negates the second quaternion for negative dot. Near one it switches to a linear blend at `1 - epsilon`. [Source](https://github.com/g-truc/glm/blob/1.0.1/glm/ext/quaternion_common.inl#L43) | Use unit inputs. Test identical, opposite, orthogonal and negative-dot pairs, endpoints and intermediate weights. Use normalized linear interpolation when absolute dot exceeds `0.9995f`. Test both sides of this threshold. |
+| Inverse | Divides the adjugate by the determinant. [Source](https://github.com/g-truc/glm/blob/1.0.1/glm/detail/func_matrix.inl) | For either sign with absolute determinant ≤ `1e-12f`, assert in Debug and return identity in Release. Check immediately above the threshold, a reflection, a general matrix and both multiplication orders. |
+| Projection | RH ZO uses the supplied plane distances in the denominator. The perspective aspect assertion alone does not validate the frustum. [Source](https://github.com/g-truc/glm/blob/1.0.1/glm/ext/matrix_clip_space.inl#L213) | Check invalid parameters separately from GLM. Validate the finite and infinite forms and both orthographic depth directions. |
+
+## gmv-specific boundaries
+
+- **Finiteness**. Normalization maps nonfinite vectors to zero and nonfinite quaternions to identity. Invalid camera coordinates return identity. A nonfinite up vector uses the same fallback as zero up. Test NaN and both infinities. Ordinary arithmetic requires representable results.
+- **Perspective**. Require finite `0 < fov_y < kPi`, `aspect > kEpsilon`, `near > 0` and, for finite depth, `far > near`. Invalid parameters or unrepresentable coefficients assert in Debug and return identity in Release. Check zero, negative, equal, reversed and nonfinite inputs. Large finite near and far values must avoid intermediate product overflow.
+- **Orthographic**. Require finite, distinct horizontal and vertical bounds and `far > near`. Mirrored axes and signed near distances are valid. Invalid or unrepresentable projections use the same guard as perspective.
+- **Rotation and transforms**. `to_mat4`, `trs` and batch TRS require unit quaternions. Test nonuniform, negative and zero scales, translation and the homogeneous row. A zero scale is valid for transformation and singular for inversion.
+- **Storage**. Index only valid components. Verify the byte layout by copying the object representation. `value_ptr` points to the first float. Use the object address and byte count for uploads. Keep vec3 out of uniform and storage blocks. The alignment trait checks the outer type only.
+- **Batch arrays**. Zero count accepts null pointers. Otherwise each input covers count floats and output spans are disjoint from inputs and each other. Test offset arrays, single elements, exact SIMD widths and partial tails. Planes have finite unit normals. A sphere tangent to any plane remains visible. Negative or nonfinite radii and nonfinite positions are culled. Compare every result against scalar calculations on at least 10,000 entities.
+- **Debug checks**. Exercise assertions in isolated processes. Release tests check the fallback matrices directly. Run the sanitizer preset with precise floating-point semantics.
