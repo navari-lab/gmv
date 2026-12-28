@@ -83,6 +83,8 @@ TEST_CASE("GLM scalar-last quaternion comparisons", "[gmv][glm]") {
             check_quat(gmv::slerp(a, b, t), glm::slerp(reference(a), reference(b), double(t)));
         }
         check_quat(gmv::mul(a, b), reference(a) * reference(b));
+        check_quat(gmv::compat::angleAxis(2.5f, {2, -3, 6}), glm::angleAxis(2.5, glm::dvec3(2, -3, 6) / 7.0));
+        check_quat(gmv::compat::quat_cast(gmv::to_mat4(a)), glm::quat_cast(glm::mat3_cast(reference(a))));
         check_quat(gmv::mul(b, a), reference(b) * reference(a));
         const auto rotated = gmv::compat::rotate(gmv::mul(a, b), gmv::vec3(3, -5, 7));
         const auto expected = reference(a) * (reference(b) * glm::dvec3(3, -5, 7));

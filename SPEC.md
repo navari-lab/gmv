@@ -134,6 +134,8 @@ ab =
 \mathrm{rotate}(q, \mathbf v) = \mathbf v + 2\,(w\,\mathbf c + \mathbf u \times \mathbf c)
 ```
 
+`axis_angle(axis, angle)` builds the quaternion at the start of this section from an axis of any length and an angle $`\theta`$ in radians. It normalizes the axis with the vector formula. [Section 2.7](#27-translation-scale-and-rotation-gmv_transformh) describes `to_quat(m)`, which reads the rotation out of a matrix.
+
 Both interpolations take the shorter arc. They flip the second operand if the dot product is negative:
 
 ```math
@@ -278,6 +280,19 @@ R(q) =
 s_x \mathbf r_0 & s_y \mathbf r_1 & s_z \mathbf r_2 & (t_x, t_y, t_z, 1)^{\top}
 \end{bmatrix}
 ```
+
+`to_quat(m)` is the inverse of `to_mat4`, up to the sign of $`q`$. It ignores the translation and removes any positive scale, so it also accepts a matrix from `trs`. $`A`$ is the upper left 3×3 block of $`M`$ with each column divided by its length. In double precision, the function calculates the four vectors
+
+```math
+\begin{aligned}
+4x\,q &= (1 + A_{0,0} - A_{1,1} - A_{2,2},\; A_{0,1} + A_{1,0},\; A_{0,2} + A_{2,0},\; A_{1,2} - A_{2,1}) \\
+4y\,q &= (A_{0,1} + A_{1,0},\; 1 - A_{0,0} + A_{1,1} - A_{2,2},\; A_{1,2} + A_{2,1},\; A_{2,0} - A_{0,2}) \\
+4z\,q &= (A_{0,2} + A_{2,0},\; A_{1,2} + A_{2,1},\; 1 - A_{0,0} - A_{1,1} + A_{2,2},\; A_{0,1} - A_{1,0}) \\
+4w\,q &= (A_{1,2} - A_{2,1},\; A_{2,0} - A_{0,2},\; A_{0,1} - A_{1,0},\; 1 + A_{0,0} + A_{1,1} + A_{2,2})
+\end{aligned}
+```
+
+As in section 2.1, the first index is the column. The function takes the vector of the component with the largest square, normalizes it and flips its sign if $`w`$ is negative. That square is at least 1/4, so rounding errors stay small for every angle.
 
 ### 2.8 View matrix (`gmv_transform.h`)
 
@@ -516,9 +531,9 @@ Most functions use only correctly rounded operations in a fixed order. They retu
 
 | Results | Functions |
 | --- | --- |
-| Same bits everywhere | All batch kernels, `batch::frustum_planes`, `radians`, `degrees`, vector arithmetic, `dot`, `length_sq`, `length`, `cross`, `normalize`, `conjugate`, `mul` of two quaternions, `rotate`, `transpose`, `inverse`, `translate`, `scale`, `to_mat4`, `trs`, `look_at`, `ortho_*` |
+| Same bits everywhere | All batch kernels, `batch::frustum_planes`, `radians`, `degrees`, vector arithmetic, `dot`, `length_sq`, `length`, `cross`, `normalize`, `conjugate`, `mul` of two quaternions, `rotate`, `transpose`, `inverse`, `translate`, `scale`, `to_mat4`, `to_quat`, `trs`, `look_at`, `ortho_*` |
 | Last bits depend on fused multiply-add | `lerp`, `nlerp`, `mul` with a matrix |
-| Last bits also depend on the C library | `slerp` (`sin`, `acos`), `perspective_*` (`tan`) |
+| Last bits also depend on the C library | `slerp` (`sin`, `acos`), `axis_angle` (`sin`, `cos`), `perspective_*` (`tan`) |
 
 The table applies to files without fast math. In a file with [fast math](SPEC_EDGE_CASES.md#fast-math), only the batch kernels keep their bits, and with GCC and Clang only in a SIMD build. Lockstep simulations should build their state from the first group. Two tests hash the results of this group and compare them with constants on all platforms. One covers the batch kernels and the other one covers the rest.
 
@@ -544,6 +559,8 @@ The table applies to files without fast math. In a file with [fast math](SPEC_ED
 | `ortho_*` | `left == right`, `bottom == top`, `z_far <= z_near`, a nonfinite argument, or a coefficient outside float range | Assert in Debug and return `mat4::identity()` in Release. |
 | `rotate`, `to_mat4`, `trs`, `batch::trs_update` | Unnormalized quaternion | Caller contract: the input must be unit length. This avoids a redundant `sqrt` on hot paths. |
 | `batch::frustum_cull_sphere` | Nonfinite center, negative or nonfinite radius, or NaN in a plane | Mark the sphere invisible. |
+| `axis_angle(axis, angle)` | `normalize(axis)` is zero, or the angle is NaN or infinite | Return the identity. |
+| `to_quat(m)` | A nonfinite element in the upper left 3×3 block, or $`\det A \le 10^{-6}`$ in section 2.7, as for a mirrored or flat matrix | Assert in Debug and return the identity in Release. |
 | `batch::frustum_planes(m)` | A nonfinite element | Assert in Debug and return six open sides in Release. Culling with them hides nothing. |
 | `batch::frustum_planes(m)` | A side with a zero normal, or an offset outside float range | Set the offset to `FLT_MAX` or `-FLT_MAX` as in section 2.12. |
 | All batch kernels | `count == 0` | Touch no memory. Null pointers are allowed. |
@@ -570,6 +587,8 @@ The table applies to files without fast math. In a file with [fast math](SPEC_ED
 | `gmv::ortho(l, r, b, t, n, f)` | $`O_{\mathrm{zo}}`$, `ortho_zo` |
 | `compat::lookAt(eye, target, up)` | $`V`$, `look_at` |
 | `compat::mat4_cast(q)` | $`R(q)`$, `to_mat4` |
+| `compat::quat_cast(m)` | `to_quat(m)` |
+| `compat::angleAxis(angle, axis)` | `axis_angle(axis, angle)`, takes the angle first |
 | `compat::mix(a, b, t)` | $`\mathrm{lerp}(\mathbf a, \mathbf b, t)`$ |
 | `compat::translate(m, t)` | $`M\,T(\mathbf t)`$, applies the translation first |
 | `compat::scale(m, s)` | $`M\,S(\mathbf s)`$, applies the scale first |

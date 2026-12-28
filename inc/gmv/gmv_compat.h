@@ -47,6 +47,8 @@ GMV_DETAIL_BEGIN_FUNCTIONS
 
 [[nodiscard]] inline vec3 mix(const vec3& a, const vec3& b, float t) noexcept { return gmv::lerp(a, b, t); }
 [[nodiscard]] inline vec4 mix(const vec4& a, const vec4& b, float t) noexcept { return gmv::lerp(a, b, t); }
+[[nodiscard]] inline quat angleAxis(float angle, const vec3& axis) noexcept { return gmv::axis_angle(axis, angle); }
+[[nodiscard]] inline quat quat_cast(const mat4& m) noexcept { return gmv::to_quat(m); }
 [[nodiscard]] inline mat4 mat4_cast(const quat& q) noexcept { return gmv::to_mat4(q); }
 
 [[nodiscard]] inline mat4 translate(const mat4& m, const vec3& t) noexcept {

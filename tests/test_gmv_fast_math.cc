@@ -110,6 +110,8 @@ TEST_CASE("Fast math keeps ordinary results within rounding", "[gmv][fast]") {
         REQUIRE(close(fast.conjugate(p), precise.conjugate(p)));
         REQUIRE(close(fast.multiply_quat(p, q), precise.multiply_quat(p, q)));
         REQUIRE(close(fast.rotate(p, u), precise.rotate(p, u), 16));
+        REQUIRE(close(fast.axis_angle(u, t), precise.axis_angle(u, t)));
+        REQUIRE(close(fast.to_quat(precise.to_mat4(p)), precise.to_quat(precise.to_mat4(p))));
         REQUIRE(close(fast.nlerp(p, q, t), precise.nlerp(p, q, t), 100));
         REQUIRE(close(fast.slerp(p, q, t), precise.slerp(p, q, t), 100));
 
@@ -164,6 +166,11 @@ TEST_CASE("Fast math keeps every fallback", "[gmv][fast]") {
             for (float z : values) {
                 CAPTURE(z);
                 const gmv::vec3 v(x, y, z);
+                REQUIRE(close(fast.axis_angle(v, 1), precise.axis_angle(v, 1)));
+                REQUIRE(close(fast.axis_angle({1, 2, 3}, x), precise.axis_angle({1, 2, 3}, x)));
+#ifdef NDEBUG
+                REQUIRE(close(fast.to_quat(gmv::scale(v)), precise.to_quat(gmv::scale(v))));
+#endif
                 REQUIRE(same_choice(fast.normalize3(v), precise.normalize3(v), {}));
                 REQUIRE(same_choice(fast.normalize4({v, z}), precise.normalize4({v, z}), {}));
                 REQUIRE(same_choice(fast.normalize_quat({x, y, z, 0}), precise.normalize_quat({x, y, z, 0}),

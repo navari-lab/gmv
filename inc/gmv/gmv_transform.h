@@ -155,6 +155,75 @@ namespace detail {
     );
 }
 
+GMV_DETAIL_PRECISE_PUSH
+
+// Rotates by the angle in radians around the axis, counterclockwise when the axis
+// points at the viewer. The axis may have any length. Without a usable axis or
+// angle the result is the identity. The fast sine of MSVC fails for huge angles, so
+// this function uses precise math as well.
+[[nodiscard]] inline quat axis_angle(const vec3& axis, float angle) noexcept {
+    const float half = detail::opaque(0.5f * angle);
+    const vec3 n = normalize(axis);
+    if (!detail::is_finite(half) || detail::opaque(dot(n, n)) == 0.0f) {
+        return quat::identity();
+    }
+    const float s = std::sin(half);
+    return quat(n.x * s, n.y * s, n.z * s, std::cos(half));
+}
+
+// The rotation of a matrix from to_mat4 or trs, with w >= 0. The function removes
+// any positive scale and ignores the translation. A mirrored or flattened matrix
+// has no rotation and gives the identity.
+[[nodiscard]] inline quat to_quat(const mat4& m) noexcept {
+    double a[3][3];
+    for (std::size_t c = 0; c < 3; ++c) {
+        double sum = 0.0;
+        for (std::size_t r = 0; r < 3; ++r) {
+            const float entry = detail::opaque(m[c][r]);
+            if (!detail::is_finite(entry)) {
+                assert(false && "gmv::to_quat requires finite entries");
+                return quat::identity();
+            }
+            a[c][r] = entry;
+            sum += a[c][r] * a[c][r];
+        }
+        const double length = sum > 0.0 ? std::sqrt(sum) : 1.0;
+        for (double& entry : a[c]) {
+            entry /= length;
+        }
+    }
+    const double volume = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) +
+                          a[0][1] * (a[1][2] * a[2][0] - a[1][0] * a[2][2]) +
+                          a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if (volume <= static_cast<double>(kEpsilon)) {
+        assert(false && "gmv::to_quat requires a rotation without a mirrored or flat axis");
+        return quat::identity();
+    }
+
+    // 4 * q * (x, y, z or w), for the largest of the four components. Its square
+    // is at least 1/4, so no digits cancel.
+    const double xy = a[0][1] + a[1][0], xz = a[0][2] + a[2][0], yz = a[1][2] + a[2][1];
+    const double wx = a[1][2] - a[2][1], wy = a[2][0] - a[0][2], wz = a[0][1] - a[1][0];
+    const double xx = 1.0 + a[0][0] - a[1][1] - a[2][2];
+    const double yy = 1.0 - a[0][0] + a[1][1] - a[2][2];
+    const double zz = 1.0 - a[0][0] - a[1][1] + a[2][2];
+    const double ww = 1.0 + a[0][0] + a[1][1] + a[2][2];
+    double x = wx, y = wy, z = wz, w = ww;
+    if (xx > ww && xx >= yy && xx >= zz) {
+        x = xx, y = xy, z = xz, w = wx;
+    } else if (yy > ww && yy >= zz) {
+        x = xy, y = yy, z = yz, w = wy;
+    } else if (zz > ww) {
+        x = xz, y = yz, z = zz, w = wz;
+    }
+    const double length = std::sqrt(x * x + y * y + z * z + w * w);
+    const double scale = w < 0.0 ? -1.0 / length : 1.0 / length;
+    return quat(static_cast<float>(x * scale), static_cast<float>(y * scale),
+                static_cast<float>(z * scale), static_cast<float>(w * scale));
+}
+
+GMV_DETAIL_MATH_POP
+
 [[nodiscard]] inline mat4 trs(const vec3& t, const quat& q, const vec3& s) noexcept {
     mat4 r = to_mat4(q);
     r[0].store(r[0].load() * f32x4(s.x));

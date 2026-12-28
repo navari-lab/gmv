@@ -51,6 +51,8 @@ struct GmvCalls {
     mat4 (*translate)(const vec3&);
     mat4 (*scale)(const vec3&);
     mat4 (*to_mat4)(const quat&);
+    quat (*axis_angle)(const vec3&, float);
+    quat (*to_quat)(const mat4&);
     mat4 (*trs)(const vec3&, const quat&, const vec3&);
     mat4 (*look_at)(const vec3&, const vec3&, const vec3&);
     mat4 (*perspective_zo)(float, float, float, float);
@@ -71,7 +73,7 @@ static GmvCalls make_gmv_calls() {
             gmv::lerp, gmv::operator+, gmv::operator-, gmv::operator*, gmv::operator-, gmv::dot, gmv::length, gmv::cross,
             gmv::normalize, gmv::lerp, gmv::dot, gmv::normalize, gmv::conjugate, gmv::mul, gmv::rotate,
             gmv::nlerp, gmv::slerp, gmv::transpose, gmv::inverse, gmv::inverse, gmv::mul, gmv::mul, gmv::translate,
-            gmv::scale, gmv::to_mat4, gmv::trs, gmv::look_at, gmv::perspective_zo, gmv::perspective_rz, gmv::perspective_rz_inf,
+            gmv::scale, gmv::to_mat4, gmv::axis_angle, gmv::to_quat, gmv::trs, gmv::look_at, gmv::perspective_zo, gmv::perspective_rz, gmv::perspective_rz_inf,
             gmv::ortho_zo, gmv::ortho_rz,
             gmv::batch::frustum_planes, gmv::batch::distance_sq, gmv::batch::frustum_cull_sphere, gmv::batch::trs_update};
 }

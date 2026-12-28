@@ -209,6 +209,48 @@ TEST_CASE("Quaternion product and rotation at their limits", "[gmv][edges]") {
     REQUIRE(std::fabs(gmv::dot(chain, chain) - 1) < 2000 * 8e-7f);
 }
 
+TEST_CASE("Quaternion builders at their limits", "[gmv][edges]") {
+    const auto is = [](const gmv::quat& q, float x, float y, float z, float w) {
+        return q.x == x && q.y == y && q.z == z && q.w == w;
+    };
+    const gmv::vec3 up(0, 1, 0);
+    // No usable axis or angle
+    for (const gmv::vec3& axis : {gmv::vec3(0.0f), gmv::vec3(1e-7f, 0, 0), gmv::vec3(kNaN, 1, 0), gmv::vec3(1, kInf, 0)}) {
+        REQUIRE(is(gmv::axis_angle(axis, 1), 0, 0, 0, 1));
+    }
+    for (float angle : {kNaN, kInf, -kInf, 0.0f}) {
+        REQUIRE(is(gmv::axis_angle(up, angle), 0, 0, 0, 1));
+    }
+    const auto widest = gmv::axis_angle({kMax, -kMax, kMax}, kMax);
+    REQUIRE(std::fabs(gmv::dot(widest, widest) - 1) <= 4e-7f);
+    // A whole turn gives the other sign of the identity.
+    REQUIRE(gmv::axis_angle(up, gmv::kTwoPi).w == -1);
+
+    REQUIRE(is(gmv::to_quat(gmv::mat4::identity()), 0, 0, 0, 1));
+    // Two negative scales are half a turn, not a mirror image.
+    REQUIRE(is(gmv::to_quat(gmv::scale({3, -2, -1})), 1, 0, 0, 0));
+    REQUIRE(is(gmv::to_quat(gmv::scale({-kMax, 0x1p-126f, -1})), 0, 1, 0, 0));
+    REQUIRE(is(gmv::to_quat(gmv::scale({-1, -1, 1})), 0, 0, 1, 0));
+    // The function reads only the upper three rows of the first three columns.
+    auto m = gmv::mat4::identity();
+    m[3] = {kNaN, kInf, 0, 0};
+    m[0].w = kNaN;
+    REQUIRE(is(gmv::to_quat(m), 0, 0, 0, 1));
+    Random random;
+    for (int trial = 0; trial < 2000; ++trial) {
+        CAPTURE(trial);
+        const auto q = random.rotation();
+        REQUIRE(std::fabs(gmv::dot(gmv::to_quat(gmv::to_mat4(q)), q)) >= 1 - 3e-7f);
+    }
+#ifdef NDEBUG
+    for (const gmv::vec3& s : {gmv::vec3(-1, 1, 1), gmv::vec3(-1), gmv::vec3(1, 0, 1), gmv::vec3(0.0f), gmv::vec3(1, kNaN, 1),
+                               gmv::vec3(kInf, 1, 1)}) {
+        REQUIRE(is(gmv::to_quat(gmv::scale(s)), 0, 0, 0, 1));
+    }
+    REQUIRE(is(gmv::to_quat(gmv::mat4({1, 2, 3, 0}, {1, 2, 3, 0}, {0, 0, 1, 0}, {0, 0, 0, 1})), 0, 0, 0, 1));
+#endif
+}
+
 TEST_CASE("Frustum planes at their limits", "[gmv][batch][edges]") {
     using gmv::batch::Frustum;
     using gmv::batch::Plane;
@@ -747,6 +789,7 @@ TEST_CASE("Single-object results match every platform", "[gmv][parity]") {
         mix(gmv::mul(p, q));
         mix(gmv::rotate(q, u));
         mix(gmv::to_mat4(q));
+        mix(gmv::to_quat(gmv::trs(u, q, {2, 0.7f, 5})));
 
         mix(gmv::transpose(m));
         mix(gmv::inverse(m));
@@ -761,7 +804,7 @@ TEST_CASE("Single-object results match every platform", "[gmv][parity]") {
         }
     }
     CAPTURE(hash.value);
-    REQUIRE(hash.value == 0xcf89c311u);
+    REQUIRE(hash.value == 0x768e1fbau);
 }
 
 TEST_CASE("Offset TRS and distance buffers preserve sentinels", "[gmv][batch][parity]") {

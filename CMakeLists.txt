@@ -156,7 +156,7 @@ if(GMV_TESTS)
         if(CMAKE_BUILD_TYPE STREQUAL "Debug")
             add_executable(gmv_assert tests/test_gmv_assert.cc)
             target_link_libraries(gmv_assert PRIVATE gmv::gmv)
-            foreach(operation IN ITEMS projection inverse inverse-repeated inverse-range inverse-limit frustum)
+            foreach(operation IN ITEMS projection inverse inverse-repeated inverse-range inverse-limit frustum to_quat)
                 add_test(NAME "assert-${operation}" COMMAND "${CMAKE_COMMAND}"
                     "-Dprobe=$<TARGET_FILE:gmv_assert>" "-Doperation=${operation}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_assert.cmake")

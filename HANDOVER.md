@@ -5,7 +5,7 @@ Read [SPEC.md](SPEC.md) and [SPEC_EDGE_CASES.md](SPEC_EDGE_CASES.md) before chan
 ## Implementation
 
 - [Backend selection](inc/gmv/detail/backend.h) chooses a fixed four-component implementation for Tier A. The scalar preset works without xsimd. The default direct-include path falls back automatically if compatible headers or SIMD support are absent. Compile all translation units with the same backend and ISA.
-- [Fast math](inc/gmv/detail/fast_math.h) support has three parts. Functions compiled with fast math have their own inline namespace, so the linker keeps them apart from precise ones. GCC and Clang get empty `asm` statements that hide a value from the optimizer. MSVC compiles `distance_sq`, `trs_update`, `inverse`, `look_at` and the projections with precise math through `float_control`, and the culling loops without fused multiply-add.
+- [Fast math](inc/gmv/detail/fast_math.h) support has three parts. Functions compiled with fast math have their own inline namespace, so the linker keeps them apart from precise ones. GCC and Clang get empty `asm` statements that hide a value from the optimizer. MSVC compiles `distance_sq`, `trs_update`, `inverse`, `look_at`, the projections, `axis_angle`, `to_quat` and `frustum_planes` with precise math through `float_control`, and the culling loops without fused multiply-add.
 - [Batch kernels](inc/gmv/gmv_batch.h) use a single-entity scalar loop or native-width SIMD with a scalar remainder. Both round in the same order, so a result never depends on the array position or the instruction set. The four-lane TRS path copies translations separately. Wider kernels store translations with each block. Unit quaternion components are doubled once per entity.
 - Sphere culling recognizes paired XYZ bounds, reuses projections for opposing normals and handles general six-plane frusta. Ordered float arithmetic keeps boundary comparisons consistent. Eight-lane blocks can reject the whole group after the first plane pair. Mask output uses four-bit expansion, AVX-512 byte masks where available, NEON narrowing or SVE narrowing stores.
 - The [quaternion product](inc/gmv/gmv_ops.h), the [rotation of a vector](inc/gmv/gmv_transform.h) and the [frustum planes](inc/gmv/gmv_batch.h) use no fused multiply-add, so their results are reproducible. The planes come from the rows of the matrix, in double precision.
@@ -42,7 +42,7 @@ Four new test cases fail on the earlier headers: the scale of a normalized vecto
 
 ## Results
 
-The current code passed all 40 test cases and the benchmark checks on these targets. MSVC 19.44 and the 32-bit MSVC build last ran before the second `inverse`, the quaternion product, `rotate` and `frustum_planes` were added.
+The current code passed all 42 test cases and the benchmark checks on these targets. MSVC 19.44 and the 32-bit MSVC build last ran before the second `inverse`, the quaternion product, `rotate`, `axis_angle`, `to_quat` and `frustum_planes` were added.
 
 | Target | Compiler | Run on |
 | --- | --- | --- |
@@ -67,13 +67,12 @@ See [BENCHMARKS.md](BENCHMARKS.md) for the measurements.
 ## Open decisions
 
 - **FMA with MSVC**. For four lanes, xsimd uses FMA only if the compiler defines `__FMA__` and `__SSE__`, and MSVC defines neither. In a test on two MSVC versions, defining both made a chain of matrix products 7% to 38% faster but `mat4 * mat4` on its own up to 33% slower. The presets therefore do not define them.
-- **Missing operations**. No function builds a quaternion from an axis and an angle or from a matrix. Callers have to write their own.
 
 ## Cross-platform test commands
 
 CI runs most of these commands. Use them to reproduce a failure or to test other hardware. Use a shell at the repository root on each target host. Install CMake 3.25 or later, Ninja and a C++17 compiler. The first configure fetches the pinned dependencies unless you supply local sources. Run each block in order and stop on a failed command. Use separate build directories for different toolchains.
 
-CTest runs the oracle suite and the benchmark. Native builds also install the CMake package and build a small project with it. Use `-V` to see the backend, lane count and timings. Expect three passing entries in native Release builds, nine in native Debug builds and two in cross-compiled and mobile builds. Record the compiler, backend, lane count and results. Check mixed visibility masks, offset buffers, tangent spheres and partial blocks on NEON and SVE. [Presets](CMakePresets.json) · [Test registration](CMakeLists.txt)
+CTest runs the oracle suite and the benchmark. Native builds also install the CMake package and build a small project with it. Use `-V` to see the backend, lane count and timings. Expect three passing entries in native Release builds, ten in native Debug builds and two in cross-compiled and mobile builds. Record the compiler, backend, lane count and results. Check mixed visibility masks, offset buffers, tangent spheres and partial blocks on NEON and SVE. [Presets](CMakePresets.json) · [Test registration](CMakeLists.txt)
 
 ### Windows with MSVC
 

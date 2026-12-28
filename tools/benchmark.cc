@@ -194,7 +194,8 @@ bool run_single(const char* name, Function function) {
     std::vector<Result> results(kObjects);
     const double time = median_us(kObjects, [&] {
         for (std::size_t i = 0; i < kObjects; ++i) {
-            results[i] = function(i);
+            const Result result = function(i);  // GCC misaligns temporaries on Armv7.
+            results[i] = result;
         }
     });
     for (const Result& result : results) {
@@ -232,7 +233,8 @@ bool run_singles() {
         in.rotation = gmv::quat(std::sin(angle), 0, 0, std::cos(angle));
         in.next = gmv::quat(0, std::sin(angle), 0, std::cos(angle));
         in.point = gmv::vec4(in.target, 1);
-        in.model = gmv::trs(in.position, in.rotation, in.scale);
+        const gmv::mat4 model = gmv::trs(in.position, in.rotation, in.scale);
+        in.model = model;
         in.t = float(i) / float(kObjects);
     }
     const auto next = [&](std::size_t i) -> const Input& { return inputs[(i + 1) % kObjects]; };
@@ -245,6 +247,8 @@ bool run_singles() {
            run_single("slerp", [&](std::size_t i) { return gmv::slerp(inputs[i].rotation, inputs[i].next, inputs[i].t); }) &&
            run_single("mul(quat,quat)", [&](std::size_t i) { return gmv::mul(inputs[i].rotation, inputs[i].next); }) &&
            run_single("rotate", [&](std::size_t i) { return gmv::rotate(inputs[i].rotation, inputs[i].target); }) &&
+           run_single("axis_angle", [&](std::size_t i) { return gmv::axis_angle(inputs[i].position, inputs[i].t); }) &&
+           run_single("to_quat", [&](std::size_t i) { return gmv::to_quat(inputs[i].model); }) &&
            run_single("mul(mat4,vec4)", [&](std::size_t i) { return gmv::mul(inputs[i].model, inputs[i].point); }) &&
            run_single("mul(mat4,mat4)", [&](std::size_t i) { return gmv::mul(inputs[i].model, next(i).model); }) &&
            run_single("trs", [&](std::size_t i) { return gmv::trs(inputs[i].position, inputs[i].rotation, inputs[i].scale); }) &&

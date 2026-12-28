@@ -175,6 +175,33 @@ TEST_CASE("Quaternion product and rotated vectors", "[gmv][transform]") {
     }
 }
 
+TEST_CASE("Quaternions from an axis and from a matrix", "[gmv][transform]") {
+    const Point v{1.5, -2.25, 0.75};
+    const gmv::vec3 axes[] = {{1, 0, 0}, {0, -1, 0}, {0, 0, 1}, {1, 2, -2}, {-3, 1, 0.5f}, {0.1f, -7, 2}};
+    for (const auto& axis : axes) {
+        const double length = std::sqrt(double(axis.x) * axis.x + double(axis.y) * axis.y + double(axis.z) * axis.z);
+        // Angles near half a turn need each of the four components as the largest.
+        for (float angle : {0.0f, 1e-3f, 1.0f, -2.0f, 3.1f, gmv::kPi, -gmv::kPi, 4.0f, 6.0f}) {
+            CAPTURE(axis.x, axis.y, axis.z, angle);
+            const Turn turn{{axis.x / length, axis.y / length, axis.z / length}, angle};
+            const auto expected = turn.quaternion();
+            for (float s : {1e-3f, 1.0f, 1e6f}) {
+                const auto q = gmv::axis_angle(axis * s, angle);
+                REQUIRE((std::fabs(q.x - expected.x) <= 3e-7f && std::fabs(q.y - expected.y) <= 3e-7f &&
+                         std::fabs(q.z - expected.z) <= 3e-7f && std::fabs(q.w - expected.w) <= 3e-7f));
+            }
+            REQUIRE(approx_vec3(gmv::rotate(gmv::axis_angle(axis, angle), {1.5f, -2.25f, 0.75f}), turn(v)));
+            for (const auto& m : {gmv::to_mat4(expected), gmv::trs({7, -8, 9}, expected, {1e-12f, 3, 1e12f})}) {
+                const auto q = gmv::to_quat(m);
+                REQUIRE(q.w >= 0);
+                REQUIRE(std::fabs(gmv::length_sq(gmv::vec4(q.x, q.y, q.z, q.w)) - 1) <= 3e-7f);
+                REQUIRE(std::fabs(gmv::dot(q, expected)) >= 1 - 3e-7f);
+                REQUIRE(approx_mat4(gmv::to_mat4(q), gmv::to_mat4(expected), 1e-6f));
+            }
+        }
+    }
+}
+
 TEST_CASE("Independent matrix and camera references", "[gmv][transform]") {
     const gmv::mat4 m({0, 1, 0, 0}, {2, 0, 0, 0}, {0, 0, 3, 0}, {4, 5, 6, 1});
     const auto inv = gmv::inverse(m);

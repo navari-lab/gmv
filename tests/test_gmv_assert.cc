@@ -26,6 +26,8 @@ int main(int argc, char** argv) {
         (void)gmv::inverse(gmv::scale({1e-4f, 1e-4f, 1e-4f}), gmv::kEpsilonSq);
     } else if (std::strcmp(argv[1], "projection") == 0) {
         (void)gmv::perspective_zo(0, 1, 1, 10);
+    } else if (std::strcmp(argv[1], "to_quat") == 0) {
+        (void)gmv::to_quat(gmv::scale({-1, 1, 1}));
     } else if (std::strcmp(argv[1], "frustum") == 0) {
         (void)gmv::batch::frustum_planes(gmv::scale(gmv::vec3(std::numeric_limits<float>::quiet_NaN())));
     } else {
