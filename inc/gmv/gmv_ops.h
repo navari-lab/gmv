@@ -6,8 +6,9 @@
 // - normalize(v): returns zero vector if length_sq <= 1e-12f (no NaN/Inf).
 // - slerp(a, b, t): negates b if dot < 0 (shortest arc); falls back to nlerp
 //   when abs(dot) > 0.9995f to prevent sin(theta) -> 0 division blowup.
-// - inverse(m): returns mat4::identity() if abs(det) <= 1e-12f or if det cannot
-//   be told apart from zero in double precision.
+// - inverse(m): returns mat4::identity() if det cannot be told apart from zero in
+//   double precision. No fixed cutoff applies, so tiny scales are valid.
+// - inverse(m, min_determinant): also returns it if abs(det) <= min_determinant.
 
 #pragma once
 
@@ -134,6 +135,19 @@ GMV_DETAIL_MATH_POP
     return quat(-q.x, -q.y, -q.z, q.w);
 }
 
+// Hamilton product. The right operand rotates first, as in mul(mat4, mat4).
+// The grouping keeps the vector part of mul(conjugate(q), q) exactly zero.
+[[nodiscard]] inline quat mul(const quat& a, const quat& b) noexcept {
+    using detail::pick;
+    const f32x4 va = a.load();
+    const f32x4 vb = b.load();
+    // The last lane holds -w. All four lanes then add and subtract alike.
+    const f32x4 sum =
+        (pick<3, 3, 3, 1>(va) * pick<0, 1, 2, 1>(vb) + pick<0, 1, 2, 2>(va) * pick<3, 3, 3, 2>(vb)) +
+        (pick<1, 2, 0, 0>(va) * pick<2, 0, 1, 0>(vb) - pick<2, 0, 1, 3>(va) * pick<1, 2, 0, 3>(vb));
+    return quat::from_batch(sum * f32x4(1.0f, 1.0f, 1.0f, -1.0f));
+}
+
 [[nodiscard]] inline quat nlerp(const quat& a, const quat& b, float t) noexcept {
     t = detail::opaque(t);
     const f32x4 va = GMV_DETAIL_OPAQUE(a.load());
@@ -198,9 +212,17 @@ GMV_DETAIL_PRECISE_PUSH
 // Adjugate over determinant, in double. The product of two floats is exact in
 // double, so each 2x2 minor carries one rounding and the determinant at most
 // eight, measured against the summed magnitudes of its six terms. That bound
-// scales with the matrix. It catches every exactly singular input and leaves
-// matrices with very different axis scales alone.
-[[nodiscard]] inline mat4 inverse(const mat4& m) noexcept {
+// scales with the matrix. It catches every exactly singular input and leaves tiny
+// matrices and very different axis scales alone. A product of four floats cannot
+// leave the range of double.
+//
+// min_determinant adds a lower limit in the units of the caller. Zero or a
+// negative value adds none.
+[[nodiscard]] inline mat4 inverse(const mat4& m, float min_determinant) noexcept {
+    if (!detail::is_finite(min_determinant)) {
+        assert(false && "gmv::inverse requires a finite limit");
+        return mat4::identity();
+    }
     double a[4][4];
     for (std::size_t c = 0; c < 4; ++c) {
         for (std::size_t r = 0; r < 4; ++r) {
@@ -230,7 +252,7 @@ GMV_DETAIL_PRECISE_PUSH
         magnitude += std::fabs(term);
     }
     constexpr double rounding = 8.0 * std::numeric_limits<double>::epsilon();
-    if (std::fabs(det) <= static_cast<double>(kEpsilonSq) || std::fabs(det) <= rounding * magnitude) {
+    if (std::fabs(det) <= rounding * magnitude || std::fabs(det) <= static_cast<double>(min_determinant)) {
         assert(false && "gmv::inverse requires a nonsingular matrix");
         return mat4::identity();
     }
@@ -268,6 +290,10 @@ GMV_DETAIL_PRECISE_PUSH
         }
     }
     return result;
+}
+
+[[nodiscard]] inline mat4 inverse(const mat4& m) noexcept {
+    return inverse(m, 0.0f);
 }
 
 GMV_DETAIL_MATH_POP

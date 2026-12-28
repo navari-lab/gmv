@@ -34,7 +34,7 @@ This section gives the formula of every public function. [Section 5](#5-edge-cas
 * Vectors are columns. $`m_{c,r}`$ is the element in column $`c`$ and row $`r`$, both counted from 0, in the same order as `m[c][r]` in code. $`\mathbf m_c`$ is a whole column.
 * Matrices are printed in the usual layout, with rows running down the page.
 * $`n`$ and $`f`$ are the distances to the near and far planes, `z_near` and `z_far`.
-* Arithmetic is IEEE 754 single precision with rounding to nearest. The inverse, the view offset and the projections compute in double precision and round once at the end.
+* Arithmetic is IEEE 754 single precision with rounding to nearest. The inverse, the view offset, the projections and the frustum planes compute in double precision and round once at the end.
 * Parentheses in a formula show the evaluation order where the order matters.
 
 ### 2.2 Angles and constants (`gmv_types.h`)
@@ -50,20 +50,20 @@ This section gives the formula of every public function. [Section 5](#5-edge-cas
 | `kPi`, `kTwoPi`, `kHalfPi` | $`\pi`$, $`2\pi`$, $`\pi / 2`$ | Angles |
 | `kDegToRad`, `kRadToDeg` | $`\pi / 180`$, $`180 / \pi`$ | Angle conversion |
 | `kEpsilon` | $`10^{-6}`$ | Smallest usable length and aspect ratio |
-| `kEpsilonSq` | $`10^{-12}`$ | Smallest usable squared length and determinant |
+| `kEpsilonSq` | $`10^{-12}`$ | Smallest usable squared length |
 
 ### 2.3 Vectors (`gmv_ops.h`, `gmv_transform.h`)
 
 | Function | Types | Formula |
 | --- | --- | --- |
-| `a + b` | `vec4` | $`a_i + b_i`$ |
+| `a + b` | `vec3`, `vec4` | $`a_i + b_i`$ |
 | `a - b` | `vec3`, `vec4` | $`a_i - b_i`$ |
-| `-v` | `vec4` | $`-v_i`$ |
-| `s * v`, `v * s` | `vec4` | $`s\,v_i`$ |
+| `-v` | `vec3`, `vec4` | $`-v_i`$ |
+| `s * v`, `v * s` | `vec3`, `vec4` | $`s\,v_i`$ |
 | `dot(a, b)` | `vec3` | $`(a_x b_x + a_y b_y) + a_z b_z`$ |
 | `dot(a, b)` | `vec4`, `quat` | $`(a_x b_x + a_y b_y) + (a_z b_z + a_w b_w)`$ |
 | `length_sq(v)` | `vec3`, `vec4` | $`\mathbf v \cdot \mathbf v`$ |
-| `length(v)` | `vec4` | $`\sqrt{\mathbf v \cdot \mathbf v}`$ |
+| `length(v)` | `vec3`, `vec4` | $`\sqrt{\mathbf v \cdot \mathbf v}`$ |
 
 The cross product of two `vec3` follows the right-hand rule, so $`\mathbf x \times \mathbf y = \mathbf z`$:
 
@@ -88,7 +88,7 @@ a_x b_y - a_y b_x
 
 If the squared length overflows, the function first multiplies $`\mathbf v`$ by $`2^{-66}`$. The factor is a power of two, so it changes the length and not the direction.
 
-`lerp(a, b, t)` blends two `vec4`. The weight is not clamped, so values outside $`[0, 1]`$ extrapolate:
+`lerp(a, b, t)` blends two `vec3` or two `vec4`. The weight is not clamped, so values outside $`[0, 1]`$ extrapolate:
 
 ```math
 \mathrm{lerp}(\mathbf a, \mathbf b, t) =
@@ -100,7 +100,7 @@ If the squared length overflows, the function first multiplies $`\mathbf v`$ by 
 \end{cases}
 ```
 
-### 2.4 Quaternions (`gmv_ops.h`)
+### 2.4 Quaternions (`gmv_ops.h`, `gmv_transform.h`)
 
 A unit quaternion turns a vector by the angle $`\theta`$ around the unit axis $`\mathbf n`$, counterclockwise when the axis points at the viewer. Its components are
 
@@ -112,6 +112,26 @@ $`q`$ and $`-q`$ describe the same rotation. `dot(a, b)` is listed in section 2.
 
 ```math
 q^{*} = (-x, -y, -z, w)
+```
+
+`mul(a, b)` is the Hamilton product. The right operand rotates first, as in the matrix product, so $`R(ab) = R(a)\,R(b)`$ with the matrix $`R`$ from section 2.7:
+
+```math
+ab =
+\begin{bmatrix}
+(a_w b_x + a_x b_w) + (a_y b_z - a_z b_y) \\
+(a_w b_y + a_y b_w) + (a_z b_x - a_x b_z) \\
+(a_w b_z + a_z b_w) + (a_x b_y - a_y b_x) \\
+(a_w b_w - a_x b_x) - (a_y b_y + a_z b_z)
+\end{bmatrix}
+```
+
+`rotate(q, v)` turns a `vec3` by a unit quaternion. Apart from rounding, it returns $`R(q)\,\mathbf v`$ without building the matrix. $`\mathbf u`$ is the vector part $`(x, y, z)`$ of $`q`$:
+
+```math
+\mathbf c = \mathbf u \times \mathbf v
+\qquad
+\mathrm{rotate}(q, \mathbf v) = \mathbf v + 2\,(w\,\mathbf c + \mathbf u \times \mathbf c)
 ```
 
 Both interpolations take the shorter arc. They flip the second operand if the dot product is negative:
@@ -162,7 +182,7 @@ AB = \begin{bmatrix} A\mathbf b_0 & A\mathbf b_1 & A\mathbf b_2 & A\mathbf b_3 \
 
 ### 2.6 Inverse (`gmv_ops.h`)
 
-`inverse(m)` divides the adjugate by the determinant. It starts with twelve minors of size 2, six from columns 0 and 1 and six from columns 2 and 3, for each pair of rows $`i < j`$:
+`inverse(m)` and `inverse(m, min_determinant)` divide the adjugate by the determinant. They start with twelve minors of size 2, six from columns 0 and 1 and six from columns 2 and 3, for each pair of rows $`i < j`$:
 
 ```math
 s_{ij} = m_{0,i}\,m_{1,j} - m_{1,i}\,m_{0,j}
@@ -200,15 +220,21 @@ M^{-1} = \frac{1}{\det M}
 \end{bmatrix}
 ```
 
-The product of two floats is exact in double precision. The determinant therefore has a rounding error of at most $`2^{-50} \sum_k |\tau_k|`$, where $`\tau_1, \dots, \tau_6`$ are the six products in the expansion. The function treats the matrix as singular in either of these cases:
+The product of two floats is exact in double precision. The determinant therefore has a rounding error of at most $`2^{-50} \sum_k |\tau_k|`$, where $`\tau_1, \dots, \tau_6`$ are the six products in the expansion. Both functions treat the matrix as singular if the determinant does not exceed twice that error:
 
 ```math
-\left| \det M \right| \le 10^{-12}
-\qquad \text{or} \qquad
 \left| \det M \right| \le 2^{-49} \sum_{k=1}^{6} \left| \tau_k \right|
 ```
 
-The second test catches every exactly singular matrix, whatever the scale of its rows and columns. The first test also rejects regular matrices with a tiny determinant, such as a uniform scale below about $`10^{-4}`$.
+This test catches every exactly singular matrix and accepts every matrix with a condition number below $`10^7`$. The scale of the rows and columns plays no role, because a factor on a whole row or column changes both sides alike. The products cannot underflow or overflow either, because every nonzero $`\tau_k`$ lies between $`2^{-596}`$ and $`2^{514}`$ and a double reaches from $`2^{-1022}`$ to $`2^{1024}`$.
+
+`inverse(m)` has no fixed lower limit for the determinant. `inverse(m, min_determinant)` also treats the matrix as singular in this case:
+
+```math
+\left| \det M \right| \le d_{\min}
+```
+
+Here $`d_{\min}`$ is `min_determinant`. Zero or a negative value adds no limit. Every matrix that passes gives the same bits as `inverse(m)`. A uniform scale $`s`$ has the determinant $`s^3`$, so the right limit depends on the units and scales of the caller.
 
 ### 2.7 Translation, scale and rotation (`gmv_transform.h`)
 
@@ -393,7 +419,30 @@ x_{\mathrm{fb}} = \frac{W}{2}\,(x_{\mathrm{ndc}} + 1)
 y_{\mathrm{fb}} = \frac{H}{2}\,(1 - y_{\mathrm{ndc}})
 ```
 
-### 2.12 Batch kernels (`gmv_batch.h`)
+### 2.12 Frustum planes (`gmv_batch.h`)
+
+`batch::frustum_planes(m)` returns the six planes around the points that Vulkan keeps after a multiplication by $`M`$. The planes are in the space that $`M`$ maps from. That is view space for a projection and world space for projection times view.
+
+$`\mathbf r_0, \dots, \mathbf r_3`$ are the rows of $`M`$, and $`(x, y, z, w) = M \mathbf v`$ are the clip coordinates of a point $`\mathbf v`$ whose fourth component is 1. Each clip condition means the same as $`\mathbf k \cdot \mathbf v \ge 0`$:
+
+| Plane | Clip condition | $`\mathbf k`$ | Side |
+| --- | --- | --- | --- |
+| 0 | $`-w \le x`$ | $`\mathbf r_3 + \mathbf r_0`$ | Left |
+| 1 | $`x \le w`$ | $`\mathbf r_3 - \mathbf r_0`$ | Right |
+| 2 | $`-w \le y`$ | $`\mathbf r_3 + \mathbf r_1`$ | Bottom |
+| 3 | $`y \le w`$ | $`\mathbf r_3 - \mathbf r_1`$ | Top |
+| 4 | $`0 \le z`$ | $`\mathbf r_2`$ | Near for `_zo`, far for `_rz` |
+| 5 | $`z \le w`$ | $`\mathbf r_3 - \mathbf r_2`$ | Far for `_zo`, near for `_rz` |
+
+A division gives each normal unit length and turns the offset into a distance:
+
+```math
+(n_x, n_y, n_z, d) = \frac{(k_0, k_1, k_2, k_3)}{\sqrt{k_0^2 + k_1^2 + k_2^2}}
+```
+
+A side without a boundary, such as the far side of $`P_{\infty}`$, has $`k_0 = k_1 = k_2 = 0`$ and $`k_3 \ge 0`$. The plane then has a zero normal and the offset `FLT_MAX`, so it rejects no sphere. If $`k_3`$ is negative, no point meets the condition and the offset is `-FLT_MAX`. These two values also replace an offset outside float range.
+
+### 2.13 Batch kernels (`gmv_batch.h`)
 
 Each formula applies to every entity $`i`$ on its own. The kernels do not fuse multiply and add, so an entity gets the same bits in a SIMD lane, in the remainder loop and in the scalar backend. With SIMD, this also holds in a file with [fast math](SPEC_EDGE_CASES.md#fast-math).
 
@@ -435,6 +484,7 @@ All core types must satisfy `std::is_trivially_copyable_v<T> == true` and `std::
 | `gmv::quat` | 16 B | 16 B | `float x, y, z, w` | Rotations (scalar-last `w`) |
 | `gmv::mat4` | 64 B | 16 B | `vec4 cols[4]` | Model/View/Proj, skinning matrices |
 | `gmv::batch::Plane` | 16 B | 16 B | `float nx, ny, nz, d` | Culling planes, `vec4` layout |
+| `gmv::batch::Frustum` | 96 B | 16 B | `Plane planes[6]` | The six planes of a view, UBO/SSBO |
 
 * **C++17 GPU Alignment Trait:**
 ```cpp
@@ -466,11 +516,11 @@ Most functions use only correctly rounded operations in a fixed order. They retu
 
 | Results | Functions |
 | --- | --- |
-| Same bits everywhere | All batch kernels, `radians`, `degrees`, vector arithmetic, `dot`, `length_sq`, `length`, `cross`, `normalize`, `conjugate`, `transpose`, `inverse`, `translate`, `scale`, `to_mat4`, `trs`, `look_at`, `ortho_*` |
-| Last bits depend on fused multiply-add | `lerp`, `nlerp`, `mul` |
+| Same bits everywhere | All batch kernels, `batch::frustum_planes`, `radians`, `degrees`, vector arithmetic, `dot`, `length_sq`, `length`, `cross`, `normalize`, `conjugate`, `mul` of two quaternions, `rotate`, `transpose`, `inverse`, `translate`, `scale`, `to_mat4`, `trs`, `look_at`, `ortho_*` |
+| Last bits depend on fused multiply-add | `lerp`, `nlerp`, `mul` with a matrix |
 | Last bits also depend on the C library | `slerp` (`sin`, `acos`), `perspective_*` (`tan`) |
 
-The table applies to files without fast math. In a file with [fast math](SPEC_EDGE_CASES.md#fast-math), only the batch kernels keep their bits, and with GCC and Clang only in a SIMD build. Lockstep simulations should build their state from the first group. A test hashes the batch results and compares them with one constant on all platforms.
+The table applies to files without fast math. In a file with [fast math](SPEC_EDGE_CASES.md#fast-math), only the batch kernels keep their bits, and with GCC and Clang only in a SIMD build. Lockstep simulations should build their state from the first group. Two tests hash the results of this group and compare them with constants on all platforms. One covers the batch kernels and the other one covers the rest.
 
 ---
 
@@ -488,11 +538,14 @@ The table applies to files without fast math. In a file with [fast math](SPEC_ED
 | `slerp(a, b, t)` | `dot(a, b)`, `t`, `t * phi` or `(1 - t) * phi` is NaN or infinite | Return the identity. |
 | `look_at(eye, target, up)` | `length_sq(target - eye) <= 1e-12f`, a nonfinite eye or target, or a view offset outside float range | Return `mat4::identity()`. |
 | `look_at(eye, target, up)` | `normalize(up)` is zero, or `abs(dot(f, normalize(up))) > 0.9999f` | Use +Z as `up` if `abs(f.z) < 0.9f` and +X otherwise. |
-| `inverse(m)` | A nonfinite element, a determinant that fails either test in section 2.6, or a result outside float range | Assert in Debug and return `mat4::identity()` in Release. |
+| `inverse(m)` | A nonfinite element, a determinant within twice its rounding error (section 2.6), or a result outside float range | Assert in Debug and return `mat4::identity()` in Release. |
+| `inverse(m, min_determinant)` | The same cases, `abs(det) <= min_determinant`, or a nonfinite limit | Assert in Debug and return `mat4::identity()` in Release. |
 | `perspective_*` | `fov_y <= 0`, `fov_y >= kPi`, `aspect <= 1e-6f`, `z_near <= 0`, `z_far <= z_near`, a nonfinite argument, or a coefficient outside float range | Assert in Debug and return `mat4::identity()` in Release. |
 | `ortho_*` | `left == right`, `bottom == top`, `z_far <= z_near`, a nonfinite argument, or a coefficient outside float range | Assert in Debug and return `mat4::identity()` in Release. |
-| `to_mat4`, `trs`, `batch::trs_update` | Unnormalized quaternion | Caller contract: the input must be unit length. This avoids a redundant `sqrt` on hot paths. |
+| `rotate`, `to_mat4`, `trs`, `batch::trs_update` | Unnormalized quaternion | Caller contract: the input must be unit length. This avoids a redundant `sqrt` on hot paths. |
 | `batch::frustum_cull_sphere` | Nonfinite center, negative or nonfinite radius, or NaN in a plane | Mark the sphere invisible. |
+| `batch::frustum_planes(m)` | A nonfinite element | Assert in Debug and return six open sides in Release. Culling with them hides nothing. |
+| `batch::frustum_planes(m)` | A side with a zero normal, or an offset outside float range | Set the offset to `FLT_MAX` or `-FLT_MAX` as in section 2.12. |
 | All batch kernels | `count == 0` | Touch no memory. Null pointers are allowed. |
 
 **References**
@@ -521,7 +574,7 @@ The table applies to files without fast math. In a file with [fast math](SPEC_ED
 | `compat::translate(m, t)` | $`M\,T(\mathbf t)`$, applies the translation first |
 | `compat::scale(m, s)` | $`M\,S(\mathbf s)`$, applies the scale first |
 
-`gmv::compat` also exports `perspective`, `ortho`, `radians`, `degrees`, `dot`, `cross`, `length`, `normalize`, `slerp`, `transpose`, `inverse` and `value_ptr` unchanged.
+`gmv::compat` also exports `perspective`, `ortho`, `radians`, `degrees`, `dot`, `cross`, `length`, `normalize`, `slerp`, `rotate`, `transpose`, `inverse` (both forms) and `value_ptr` unchanged.
 
 ---
 
@@ -533,7 +586,8 @@ The C++17 test sources use `.cc`. The [scalar oracle](tests/test_gmv_oracle.cc),
 2. **Double-Precision Reference Oracle:** Every `gmv_ops` and `gmv_transform` function validated against an independent `double`-precision scalar oracle within `1e-5f` epsilon (`1e-4f` for `inverse` and `slerp`), plus `M * inverse(M) == I` checks.
 3. **Sanitizer & Edge-Case Gate:** Zero `NaN`/`Inf` across all documented degenerate inputs; clean run under `-fsanitize=address,undefined` on GCC or Clang and `/fsanitize=address` on MSVC.
 4. **Tier B SoA Benchmark:** Validate `batch::frustum_cull_sphere` and `batch::trs_update` on 10,000+ dummy RTS entities against naive scalar loops.
-5. **Reproducibility Gate:** Batch results match single-entity calls bit for bit, and their hash matches one constant on every platform.
+5. **Reproducibility Gate:** Batch results match single-entity calls bit for bit. A hash of these results and a hash of the other functions in the first group of section 4.1 match constants on every platform.
 6. **Fast-Math Gate:** A file compiled with `-ffast-math` or `/fp:fast` returns the same fallbacks and visibility bytes as the precise files in the same program, and ordinary results within rounding.
+7. **Package Gate:** Native builds install gmv and build a separate project against it with `find_package(gmv)`. That project checks the backend, the culling of a camera, and that fused multiply-add stays off next to a library with fast math.
 
 The [CI workflow](.github/workflows/ci.yml) runs these gates on Linux, Windows, macOS, the iOS simulator and WebAssembly, and under QEMU for SVE, Armv7, RISC-V and s390x. It compiles the Android and iOS device builds.

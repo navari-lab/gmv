@@ -243,12 +243,15 @@ bool run_singles() {
            run_single("lerp", [&](std::size_t i) { return gmv::lerp(inputs[i].point, next(i).point, inputs[i].t); }) &&
            run_single("nlerp", [&](std::size_t i) { return gmv::nlerp(inputs[i].rotation, inputs[i].next, inputs[i].t); }) &&
            run_single("slerp", [&](std::size_t i) { return gmv::slerp(inputs[i].rotation, inputs[i].next, inputs[i].t); }) &&
+           run_single("mul(quat,quat)", [&](std::size_t i) { return gmv::mul(inputs[i].rotation, inputs[i].next); }) &&
+           run_single("rotate", [&](std::size_t i) { return gmv::rotate(inputs[i].rotation, inputs[i].target); }) &&
            run_single("mul(mat4,vec4)", [&](std::size_t i) { return gmv::mul(inputs[i].model, inputs[i].point); }) &&
            run_single("mul(mat4,mat4)", [&](std::size_t i) { return gmv::mul(inputs[i].model, next(i).model); }) &&
            run_single("trs", [&](std::size_t i) { return gmv::trs(inputs[i].position, inputs[i].rotation, inputs[i].scale); }) &&
            run_single("inverse", [&](std::size_t i) { return gmv::inverse(inputs[i].model); }) &&
            run_single("look_at", [&](std::size_t i) { return gmv::look_at(inputs[i].position, inputs[i].target, up); }) &&
-           run_single("perspective_rz", [&](std::size_t i) { return gmv::perspective_rz(1 + inputs[i].t, 1.5f, 0.1f, 100); });
+           run_single("perspective_rz", [&](std::size_t i) { return gmv::perspective_rz(1 + inputs[i].t, 1.5f, 0.1f, 100); }) &&
+           run_single("frustum_planes", [&](std::size_t i) { return frustum_planes(inputs[i].model); });
 }
 
 }  // namespace

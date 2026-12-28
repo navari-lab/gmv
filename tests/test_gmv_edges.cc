@@ -41,6 +41,22 @@ void check_identity(const gmv::mat4& m) {
     }
 }
 
+// Compares inverse(m) * m with the identity, relative to the terms of each sum.
+void check_inverse(const gmv::mat4& m) {
+    const auto inverse = gmv::inverse(m);
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            double sum = 0, magnitude = 0;
+            for (int k = 0; k < 4; ++k) {
+                const double term = double(inverse[k][r]) * m[c][k];
+                sum += term;
+                magnitude += std::fabs(term);
+            }
+            REQUIRE(std::fabs(sum - (r == c)) <= 1e-7 * magnitude);
+        }
+    }
+}
+
 // Deterministic values in [-limit, limit) with 24 significant bits, so every
 // platform starts from the same exact floats.
 struct Random {
@@ -52,6 +68,28 @@ struct Random {
     }
     int integer(int limit) { return int(next() % unsigned(2 * limit + 1)) - limit; }
     float real(float limit) { return (float(next()) / 8388608.0f - 1.0f) * limit; }
+    gmv::vec3 vector(float limit) {
+        const float x = real(limit), y = real(limit);
+        return {x, y, real(limit)};
+    }
+    gmv::quat rotation() {
+        const auto v = vector(1);
+        return gmv::normalize(gmv::quat(v.x, v.y, v.z, real(1)));
+    }
+};
+
+// FNV-1a over the float bits, low byte first on every host.
+struct Hash {
+    std::uint32_t value = 2166136261u;
+
+    void byte(std::uint32_t v) { value = (value ^ v) * 16777619u; }
+    void real(float v) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &v, sizeof(bits));
+        for (int shift = 0; shift < 32; shift += 8) {
+            byte((bits >> shift) & 255u);
+        }
+    }
 };
 
 }  // namespace
@@ -121,6 +159,115 @@ TEST_CASE("Interpolation preserves finite endpoints and midpoint", "[gmv][edges]
     REQUIRE(midpoint.w == -1);
     REQUIRE(gmv::lerp(a, b, 0).x == -kMax);
     REQUIRE(gmv::lerp(a, b, 1).x == kMax);
+    const gmv::vec3 u(-kMax, 2, 0.1f), v(kMax, 4, 0.3f);
+    REQUIRE(gmv::lerp(u, v, 0.5f).x == 0);
+    REQUIRE(gmv::lerp(u, v, 0.5f).y == 3);
+    REQUIRE(gmv::length_sq(gmv::lerp(u, v, 0) - u) == 0);
+    REQUIRE(gmv::length_sq(gmv::lerp(u, v, 1) - v) == 0);
+}
+
+TEST_CASE("Quaternion product and rotation at their limits", "[gmv][edges]") {
+    const auto identity = gmv::quat::identity();
+    const auto same = [](const gmv::quat& p, const gmv::quat& q) {
+        return p.x == q.x && p.y == q.y && p.z == q.z && p.w == q.w;
+    };
+    Random random;
+    gmv::quat chain;
+    for (int trial = 0; trial < 2000; ++trial) {
+        CAPTURE(trial);
+        const auto p = random.rotation(), q = random.rotation();
+        const auto v = random.vector(kMax / 4);
+        // The identity changes nothing, not even the last bit.
+        REQUIRE(same(gmv::mul(identity, q), q));
+        REQUIRE(same(gmv::mul(q, identity), q));
+        REQUIRE(gmv::length_sq(gmv::rotate(identity, v) - v) == 0);
+        const auto undone = gmv::mul(gmv::conjugate(q), q);
+        REQUIRE((undone.x == 0 && undone.y == 0 && undone.z == 0));
+        REQUIRE(std::fabs(undone.w - 1) <= 4e-7f);
+        // Both signs of a quaternion turn a vector the same way.
+        REQUIRE(gmv::length_sq(gmv::rotate({-q.x, -q.y, -q.z, -q.w}, v) - gmv::rotate(q, v)) == 0);
+
+        const auto product = gmv::mul(p, q);
+        const double expected[] = {double(p.w) * q.x + double(p.x) * q.w + double(p.y) * q.z - double(p.z) * q.y,
+                                   double(p.w) * q.y + double(p.y) * q.w + double(p.z) * q.x - double(p.x) * q.z,
+                                   double(p.w) * q.z + double(p.z) * q.w + double(p.x) * q.y - double(p.y) * q.x,
+                                   double(p.w) * q.w - double(p.x) * q.x - double(p.y) * q.y - double(p.z) * q.z};
+        const float actual[] = {product.x, product.y, product.z, product.w};
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(std::fabs(actual[i] - expected[i]) <= 1.8e-7);
+        }
+        chain = gmv::mul(chain, q);
+
+        // A quarter of the largest float leaves room for the longest intermediate.
+        const auto turned = gmv::rotate(q, v);
+        const auto by_matrix = gmv::mul(gmv::to_mat4(q), gmv::vec4(v, 0));
+        for (int i = 0; i < 3; ++i) {
+            REQUIRE(std::fabs(turned[i] - by_matrix[i]) <= 1e-6f * (kMax / 4));
+        }
+    }
+    // Rounding changes the length by less than 4e-7 per product.
+    REQUIRE(std::fabs(gmv::dot(chain, chain) - 1) < 2000 * 8e-7f);
+}
+
+TEST_CASE("Frustum planes at their limits", "[gmv][batch][edges]") {
+    using gmv::batch::Frustum;
+    using gmv::batch::Plane;
+    const auto check = [](const Frustum& frustum, const Plane (&expected)[6]) {
+        for (int p = 0; p < 6; ++p) {
+            CAPTURE(p);
+            const Plane& a = frustum.planes[p];
+            const Plane& b = expected[p];
+            REQUIRE((a.nx == b.nx && a.ny == b.ny && a.nz == b.nz && a.d == b.d));
+        }
+    };
+    const Plane open{0, 0, 0, kMax}, closed{0, 0, 0, -kMax};
+    // Orthographic volumes give exact axes, in the order of the fast culling path.
+    check(gmv::batch::frustum_planes(gmv::ortho_rz(-2, 6, -1, 3, 1, 9)),
+          {{1, 0, 0, 2}, {-1, 0, 0, 6}, {0, 1, 0, 1}, {0, -1, 0, 3}, {0, 0, 1, 9}, {0, 0, -1, -1}});
+    check(gmv::batch::frustum_planes(gmv::mat4::identity()),
+          {{1, 0, 0, 1}, {-1, 0, 0, 1}, {0, 1, 0, 1}, {0, -1, 0, 1}, {0, 0, 1, 0}, {0, 0, -1, 1}});
+    // Without a normal, the constant alone opens or closes a side.
+    check(gmv::batch::frustum_planes(gmv::mat4::zero()), {open, open, open, open, open, open});
+    gmv::mat4 m = gmv::mat4::zero();
+    m[3] = {-2, 1, -1, 1};
+    check(gmv::batch::frustum_planes(m), {closed, open, open, open, closed, open});
+    // Offsets beyond the float range end at the largest float.
+    m = gmv::mat4::zero();
+    m[0] = {1e-20f, -1e-20f, 1e-20f, 0};
+    m[3] = {1e20f, 1e20f, -1e20f, 0};
+    check(gmv::batch::frustum_planes(m),
+          {{1, 0, 0, kMax}, {-1, 0, 0, -kMax}, {-1, 0, 0, kMax}, {1, 0, 0, -kMax}, {1, 0, 0, -kMax}, {-1, 0, 0, kMax}});
+    m[0] = m[1] = m[2] = m[3] = {kMax, -kMax, kMax, kMax};
+    const auto widest = gmv::batch::frustum_planes(m);
+    REQUIRE(widest.planes[0].nx == widest.planes[4].nz);
+    REQUIRE(std::fabs(widest.planes[0].nx - std::sqrt(1.0f / 3)) < 1e-7f);
+    REQUIRE(widest.planes[1].d == kMax);
+
+    Random random;
+    for (int trial = 0; trial < 500; ++trial) {
+        CAPTURE(trial);
+        const auto eye = random.vector(100), forward = random.vector(1), up = random.vector(1);
+        const auto view = gmv::look_at(eye, eye + forward, up);
+        const auto box = gmv::batch::frustum_planes(gmv::mul(gmv::ortho_rz(-9, 7, -5, 8, 1, 30), view));
+        for (int p = 0; p < 6; p += 2) {
+            CAPTURE(p);
+            // Opposite sides negate exactly, so culling can pair them.
+            const Plane &a = box.planes[p], &b = box.planes[p + 1];
+            REQUIRE((a.nx == -b.nx && a.ny == -b.ny && a.nz == -b.nz));
+            REQUIRE(std::fabs(double(a.nx) * a.nx + double(a.ny) * a.ny + double(a.nz) * a.nz - 1) < 2e-7);
+        }
+        // The view matrix keeps the infinite far side open, and a common factor
+        // of all elements describes the same volume.
+        auto camera = gmv::mul(gmv::perspective_rz_inf(1, 1.5f, 0.1f), view);
+        const auto frustum = gmv::batch::frustum_planes(camera);
+        const auto& sides = frustum.planes;
+        check(frustum, {sides[0], sides[1], sides[2], sides[3], open, sides[5]});
+        const float factor = std::ldexp(1.0f, random.integer(60));
+        for (auto& column : camera.cols) {
+            column = column * factor;
+        }
+        check(gmv::batch::frustum_planes(camera), sides);
+    }
 }
 
 TEST_CASE("Camera fallbacks preserve a right-handed basis", "[gmv][edges]") {
@@ -215,18 +362,88 @@ TEST_CASE("Projection and inverse intermediate range", "[gmv][edges]") {
     const auto large = gmv::scale({1e20f, 1e20f, 1e20f});
     const auto inverse = gmv::inverse(large);
     REQUIRE(std::fabs(inverse[0][0] * 1e20f - 1) < 1e-5f);
-    const float above = std::nextafter(gmv::kEpsilonSq, kInf);
-    for (float d : {above, -above}) {
-        REQUIRE(std::fabs(gmv::inverse(gmv::scale({d, 1, 1}))[0][0] * d - 1) < 1e-5f);
+}
+
+TEST_CASE("Inverse has no smallest determinant", "[gmv][edges]") {
+    // A power of two changes only the exponents, so the other bits stay the same.
+    const gmv::mat4 m({2, -1, 3, 0}, {4, 5, -6, 1}, {-7, 8, 9, -2}, {3, 1, 4, 1});
+    const auto expected = gmv::inverse(m);
+    check_inverse(m);
+    for (int exponent = -110; exponent <= 110; ++exponent) {
+        gmv::mat4 scaled;
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                scaled[c][r] = std::ldexp(m[c][r], exponent);
+            }
+        }
+        const auto inverse = gmv::inverse(scaled);
+        CAPTURE(exponent);
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                REQUIRE(inverse[c][r] == std::ldexp(expected[c][r], -exponent));
+            }
+        }
     }
+    // Tiny objects, and shadow maps that cover a large area
+    const auto q = gmv::normalize(gmv::quat(1, -2, 3, 4));
+    for (float s : {1e-4f, 1e-5f, 1e-12f, 1e-30f}) {
+        CAPTURE(s);
+        check_inverse(gmv::trs({1, -2, 3}, q, {s, s, s}));
+        check_inverse(gmv::scale({s, -1, 1 / s}));
+    }
+    for (float size : {8000.0f, 1e6f, 1e12f}) {
+        CAPTURE(size);
+        const auto view = gmv::look_at({size, size, size}, {0, 0, 0}, {0, 1, 0});
+        check_inverse(gmv::mul(gmv::ortho_rz(-size, size, -size, size, 0, 2 * size), view));
+    }
+    for (float s : {0x1p-126f, 0x1p126f}) {
+        REQUIRE(gmv::inverse(gmv::scale({s, s, s}))[0][0] == 1 / s);
+    }
+}
+
+TEST_CASE("Inverse with a smallest determinant", "[gmv][edges]") {
+    const auto same = [](const gmv::mat4& a, const gmv::mat4& b) {
+        return std::memcmp(&a, &b, sizeof(a)) == 0;
+    };
+    // The determinant of this matrix is exactly d.
+    const auto matrix = [](float d) { return gmv::scale({d, 1, 1}); };
+    for (float limit : {gmv::kEpsilonSq, 1e-6f, 0.25f, 1e6f}) {
+        CAPTURE(limit);
+        const float above = std::nextafter(limit, kInf);
+        for (float d : {above, -above, 2 * limit, 1e9f}) {
+            REQUIRE(same(gmv::inverse(matrix(d), limit), gmv::inverse(matrix(d))));
+        }
+#ifdef NDEBUG
+        for (float d : {limit, -limit, std::nextafter(limit, 0.0f), limit / 2, 1e-30f}) {
+            check_identity(gmv::inverse(matrix(d), limit));
+        }
+#endif
+    }
+    // Zero and negative limits add nothing, whatever the determinant is.
+    const auto tiny = gmv::trs({1, -2, 3}, gmv::normalize(gmv::quat(1, -2, 3, 4)), {1e-9f, 1e-9f, 1e-9f});
+    check_inverse(tiny);
+    for (float limit : {0.0f, -0.0f, -1.0f, -kMax}) {
+        REQUIRE(same(gmv::inverse(tiny, limit), gmv::inverse(tiny)));
+    }
+#ifdef NDEBUG
+    check_identity(gmv::inverse(tiny, gmv::kEpsilonSq));
+    check_identity(gmv::inverse(gmv::mat4::zero(), -1.0f));
+    for (float limit : {kInf, -kInf, kNaN, kMax}) {
+        check_identity(gmv::inverse(matrix(2), limit));
+    }
+    // The parent has no height. Rounding makes the determinant of the product
+    // differ from zero, so only a limit can reject it.
+    const auto child = gmv::to_mat4(gmv::normalize(gmv::quat(1, -2, 3, 4)));
+    check_identity(gmv::inverse(gmv::mul(gmv::trs({0, 0, 0}, gmv::normalize(gmv::quat(3, 1, -2, 5)), {1, 0, 1}), child), 1e-6f));
+#endif
 }
 
 TEST_CASE("Inverse handles rows and columns of very different scale", "[gmv][edges]") {
     Random random;
     int regular = 0;
     for (int trial = 0; trial < 4000; ++trial) {
-        // Small integers give an exact determinant, and a power of two per row
-        // and column changes only its exponent.
+        // Small integers give an exact determinant, and a power of two per row,
+        // column and matrix changes only its exponent, here down to 2^-296.
         const bool dependent = trial % 2 != 0;
         int a[4][4];
         for (auto& column : a) {
@@ -248,7 +465,8 @@ TEST_CASE("Inverse handles rows and columns of very different scale", "[gmv][edg
         const int shift = trial % 4;
         for (int c = 0; c < 4; ++c) {
             for (int r = 0; r < 4; ++r) {
-                m[c][r] = std::ldexp(float(a[c][r]), 8 * ((r + shift) % 4) - 4 * ((c + shift) % 4));
+                const int exponent = 8 * ((r + shift) % 4) - 4 * ((c + shift) % 4) - 40 * (trial % 3);
+                m[c][r] = std::ldexp(float(a[c][r]), exponent);
             }
         }
         CAPTURE(trial, determinant);
@@ -259,18 +477,7 @@ TEST_CASE("Inverse handles rows and columns of very different scale", "[gmv][edg
             continue;
         }
         ++regular;
-        const auto inverse = gmv::inverse(m);
-        for (int c = 0; c < 4; ++c) {
-            for (int r = 0; r < 4; ++r) {
-                double sum = 0, magnitude = 0;
-                for (int k = 0; k < 4; ++k) {
-                    const double term = double(inverse[k][r]) * m[c][k];
-                    sum += term;
-                    magnitude += std::fabs(term);
-                }
-                REQUIRE(std::fabs(sum - (r == c)) <= 1e-7 * magnitude);
-            }
-        }
+        check_inverse(m);
     }
     REQUIRE(regular > 1900);
 }
@@ -296,7 +503,8 @@ TEST_CASE("Invalid inputs return identity in release builds", "[gmv][edges]") {
     check_identity(gmv::inverse(gmv::transpose(repeated_rows)));
     check_identity(gmv::perspective_zo(std::nextafter(gmv::kPi, 0.0f), kMax, 1, 10));
     check_identity(gmv::perspective_rz(1, 1, std::numeric_limits<float>::denorm_min(), kMax));
-    for (float d : {0.0f, gmv::kEpsilonSq, -gmv::kEpsilonSq, kNaN, kInf}) {
+    // The inverse of the last two does not fit a float.
+    for (float d : {0.0f, -0.0f, kNaN, kInf, 0x1p-130f, -0x1p-130f}) {
         check_identity(gmv::inverse(gmv::scale({d, 1, 1})));
     }
     for (float fov : {0.0f, -1.0f, gmv::kPi, kInf, kNaN, std::numeric_limits<float>::denorm_min()}) {
@@ -318,6 +526,28 @@ TEST_CASE("Invalid inputs return identity in release builds", "[gmv][edges]") {
     check_identity(gmv::ortho_rz(0, 1, 1, 1, 0, 1));
     check_identity(gmv::ortho_zo(0, 1, 0, 1, 1, 1));
     check_identity(gmv::ortho_rz(0, 1, 0, 1, 1, kNaN));
+}
+
+TEST_CASE("Invalid matrices give a frustum without boundaries in release builds", "[gmv][batch][edges]") {
+    const auto valid = gmv::perspective_rz(1, 1, 1, 10);
+    const std::array<float, 1> far_away{1e30f}, radius{};
+    for (float invalid : {kNaN, kInf, -kInf}) {
+        for (int c = 0; c < 4; ++c) {
+            for (int r = 0; r < 4; ++r) {
+                CAPTURE(c, r);
+                auto m = valid;
+                m[c][r] = invalid;
+                const auto frustum = gmv::batch::frustum_planes(m);
+                for (const auto& plane : frustum.planes) {
+                    REQUIRE((plane.nx == 0 && plane.ny == 0 && plane.nz == 0 && plane.d == kMax));
+                }
+                std::uint8_t visible = 0;
+                gmv::batch::frustum_cull_sphere(1, frustum.planes, far_away.data(), far_away.data(), far_away.data(),
+                                                radius.data(), &visible);
+                REQUIRE(visible == 1);
+            }
+        }
+    }
 }
 #endif
 
@@ -453,16 +683,7 @@ TEST_CASE("Batch results match single calls and every platform", "[gmv][batch][p
     distance_sq(count, input.tx, input.ty, input.tz, 1.1f, -2.3f, 3.7f, distances.data());
     frustum_cull_sphere(count, planes, input.tx, input.ty, input.tz, input.sx, visible.data());
 
-    // FNV-1a over the float bits, low byte first on every host.
-    std::uint32_t hash = 2166136261u;
-    const auto mix = [&hash](std::uint32_t byte) { hash = (hash ^ byte) * 16777619u; };
-    const auto mix_float = [&mix](float value) {
-        std::uint32_t bits;
-        std::memcpy(&bits, &value, sizeof(bits));
-        for (int shift = 0; shift < 32; shift += 8) {
-            mix((bits >> shift) & 255u);
-        }
-    };
+    Hash hash;
     for (std::size_t i = 0; i < count; ++i) {
         CAPTURE(i);
         float distance = 0;
@@ -471,20 +692,76 @@ TEST_CASE("Batch results match single calls and every platform", "[gmv][batch][p
         frustum_cull_sphere(1, planes, &in[0][i], &in[1][i], &in[2][i], &in[7][i], &single);
         REQUIRE(distances[i] == distance);
         REQUIRE(visible[i] == single);
-        mix_float(distance);
-        mix(single);
+        hash.real(distance);
+        hash.byte(single);
         const auto m = gmv::trs({in[0][i], in[1][i], in[2][i]}, {in[3][i], in[4][i], in[5][i], in[6][i]},
                                 {in[7][i], in[8][i], in[9][i]});
         for (int c = 0; c < 4; ++c) {
             for (int r = 0; r < 3; ++r) {
                 REQUIRE(matrices[3 * c + r][i] == m[c][r]);
-                mix_float(m[c][r]);
+                hash.real(m[c][r]);
             }
         }
     }
     // The kernels use only correctly rounded operations in a fixed order. A
     // different value means a fused multiply-add or a reordered sum.
-    REQUIRE(hash == 0x2bac79b2u);
+    REQUIRE(hash.value == 0x2bac79b2u);
+}
+
+// Covers the functions for single objects that SPEC.md section 4.1 calls reproducible.
+TEST_CASE("Single-object results match every platform", "[gmv][parity]") {
+    Random random;
+    Hash hash;
+    const auto mix = [&hash](const auto& value) {
+        for (std::size_t i = 0; i < sizeof(value) / sizeof(float); ++i) {
+            hash.real(gmv::value_ptr(value)[i]);
+        }
+    };
+    for (int trial = 0; trial < 500; ++trial) {
+        const auto p = random.rotation(), q = random.rotation();
+        const auto u = random.vector(8), v = random.vector(8), w = random.vector(8);
+        const float k = random.real(8);
+        gmv::mat4 m;
+        for (auto& column : m.cols) {
+            const auto xyz = random.vector(8);
+            column = gmv::vec4(xyz, random.real(8));
+            // Different exponents make sums round as well.
+            column = column * random.real(1);
+        }
+        const auto a = m[0], b = m[1];
+
+        for (const float value : {gmv::radians(k), gmv::degrees(k), gmv::dot(u, v), gmv::dot(a, b), gmv::dot(p, q),
+                                  gmv::length_sq(u), gmv::length_sq(a), gmv::length(u), gmv::length(a)}) {
+            hash.real(value);
+        }
+        mix(u + k * v);
+        mix(-(u - v));
+        mix(a + k * b);
+        mix(-(a - b));
+        mix(gmv::cross(u, v));
+        mix(gmv::normalize(u));
+        mix(gmv::normalize(a));
+
+        mix(gmv::normalize(gmv::quat(a.x, a.y, a.z, a.w)));
+        mix(gmv::conjugate(q));
+        mix(gmv::mul(p, q));
+        mix(gmv::rotate(q, u));
+        mix(gmv::to_mat4(q));
+
+        mix(gmv::transpose(m));
+        mix(gmv::inverse(m));
+        mix(gmv::translate(u));
+        mix(gmv::scale(u));
+        mix(gmv::trs(u, q, v));
+        mix(gmv::look_at(u, v, w));
+        mix(gmv::ortho_zo(u.x - 9, v.x + 9, u.y - 9, v.y + 9, u.z - 9, v.z + 9));
+        mix(gmv::ortho_rz(u.x - 9, v.x + 9, u.y - 9, v.y + 9, u.z - 9, v.z + 9));
+        for (const auto& plane : gmv::batch::frustum_planes(m).planes) {
+            mix(gmv::vec4(plane.nx, plane.ny, plane.nz, plane.d));
+        }
+    }
+    CAPTURE(hash.value);
+    REQUIRE(hash.value == 0xcf89c311u);
 }
 
 TEST_CASE("Offset TRS and distance buffers preserve sentinels", "[gmv][batch][parity]") {

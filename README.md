@@ -23,15 +23,16 @@ The SIMD column shows how a feature uses vector registers when a SIMD backend is
 | Stable layout | Fixed size and alignment on every instruction set | – | Wider registers often change the size of math types. | AVX2 and AVX-512 builds keep the same data layout as SSE2 builds. |
 | GPU layout check | `is_gpu_aligned_v<T>` | – | Wrong alignment in a uniform or storage block corrupts data silently. | A `static_assert` finds a struct with the wrong alignment at compile time. |
 | **Single objects** | | | | |
-| Vectors | Arithmetic, `dot`, `cross`, `length`, `normalize`, `lerp` | 4 lanes for `vec4` and `normalize` | Every camera, light and physics step needs them. | `normalize` returns zero for a vector without a usable direction, never NaN. |
-| Quaternions | `normalize`, `conjugate`, `nlerp`, `slerp`, `to_mat4` | 4 lanes, except `to_mat4` | Animation and cameras need smooth rotation. | Interpolation takes the shorter arc. The order `(x, y, z, w)` matches glTF 2.0. |
-| Matrices | `mul`, `transpose`, `inverse` | 4 lanes for `mul` | Transforms combine and undo matrices all the time. | `inverse` works in double precision and detects singular matrices. |
+| Vectors | Arithmetic, `dot`, `cross`, `length`, `normalize`, `lerp` | 4 lanes for `vec4`, `normalize` and `lerp` | Every camera, light and physics step needs them. | `normalize` returns zero for a vector without a usable direction, never NaN. |
+| Quaternions | `mul`, `rotate`, `normalize`, `conjugate`, `nlerp`, `slerp`, `to_mat4` | 4 lanes, except `to_mat4` | Animation, cameras and physics combine and blend rotations. | `rotate` turns a vector without a matrix. Interpolation takes the shorter arc. The order `(x, y, z, w)` matches glTF 2.0. |
+| Matrices | `mul`, `transpose`, `inverse` | 4 lanes for `mul` | Transforms combine and undo matrices all the time. | `inverse(m)` works in double precision and detects singular matrices at every scale. `inverse(m, min_determinant)` also rejects a determinant below your own limit. |
 | Transforms and view | `translate`, `scale`, `trs`, `look_at` | Partly 4 lanes | Every object and every camera needs a matrix. | `look_at` still works if the view direction is parallel to the up vector. |
 | Projections | `perspective_zo`, `ortho_zo` | – | Vulkan uses the depth range [0, 1], OpenGL uses [−1, 1]. | The matrices fit Vulkan without a correction matrix or a macro. |
 | Reverse-Z | `perspective_rz`, `perspective_rz_inf`, `ortho_rz` | – | Standard depth loses precision far from the camera. | Much less z-fighting in large scenes with a floating-point depth buffer. |
 | **Many entities** | | | | |
 | Batch transforms | `batch::trs_update` | Full width | Building matrices one by one is slow for thousands of entities. | Up to 7.6× faster than scalar with AVX-512. |
 | Batch culling | `batch::frustum_cull_sphere` | Full width | Hidden objects should not cost draw calls. | 8× to 19× faster than scalar for a box with AVX-512, depending on the visibility. |
+| Frustum planes | `batch::frustum_planes` | – | Culling needs the six planes of the camera. A wrong sign hides objects at one edge of the screen. | One call for every projection, also for Reverse-Z and an infinite far plane. |
 | Batch distances | `batch::distance_sq` | Full width | Level of detail, sorting and range checks need many distances. | One call covers a whole array. Up to 1.8× faster than scalar with AVX-512. |
 | Any array alignment | Separate float arrays, any count | Full width | Engine data is rarely aligned to 64 bytes. | You pass existing arrays without copying them. |
 | **Reliability** | | | | |
@@ -40,6 +41,7 @@ The SIMD column shows how a feature uses vector registers when a SIMD backend is
 | Fast math | `-ffast-math`, `-ffinite-math-only` and `/fp:fast` | – | Many engines use these options, and they remove ordinary checks for NaN. | All safe fallbacks still work. Files with and without fast math can share one program. |
 | **Integration** | | | | |
 | Header-only | Five public headers, C++17 | – | Engines have their own build systems. | You add one include path. There is no library to build or link. |
+| CMake package | `find_package(gmv)`, or a subproject | – | Large projects install their libraries once and share them. | The compiler options fit your compiler, not the one that installed gmv. |
 | Scalar backend | Automatic, or `GMV_FORCE_SCALAR=1` | Not used | Some targets have no supported SIMD. | The same code compiles without xsimd. |
 | Wide platform support | Windows, Linux, macOS, Android, iOS, WebAssembly | SSE2 to AVX-512, NEON, SVE, WebAssembly | One engine often ships on several platforms. | One API everywhere. The [profiles](#profiles) show what each target needs. |
 | GLM-style names | `gmv::compat` with `lookAt`, `mix`, `mat4_cast` and more | Same as the function behind it | Existing code often uses GLM. | Less to rewrite when you move from GLM. |
@@ -71,7 +73,7 @@ cmake --build --preset windows-msvc --target benchmark
 cmake --build --preset windows-msvc --target dist
 ```
 
-The normal build includes the dependencies. The separate `build-deps` command prepares Catch2 and its test runner. Build artifacts go into `./builds/<preset>`. The `dist` target stages gmv and any enabled xsimd headers under `./dist/include` with their licenses in `./dist/share/licenses`. Use `./tmp` for scratch work.
+The normal build includes the dependencies. The separate `build-deps` command prepares Catch2 and its test runner. Build artifacts go into `./builds/<preset>`. The `dist` target stages gmv and any enabled xsimd headers under `./dist/include`, their licenses in `./dist/share/licenses` and the CMake package in `./dist/share/cmake/gmv`. Use `./tmp` for scratch work.
 
 To clear fetched sources, stop active builds and run either cleanup command below. The cleanup applies across presets. Reconfigure each preset before its next build.
 
@@ -134,19 +136,32 @@ Use **Tasks: Run Task** for `gmv: Configure and fetch`, `gmv: Build dependencies
 
 ## Use
 
-Link `gmv::gmv` from a CMake subproject or add `dist/include` to your include path. Use consistent ISA flags throughout a binary. Files with and without fast math may share it.
+Link `gmv::gmv` from a CMake subproject or from the package in `dist`, or add `dist/include` to your include path. Use consistent ISA flags throughout a binary. Files with and without fast math may share it.
+
+For the package, build the `dist` target and set `CMAKE_PREFIX_PATH` to the `dist` folder when you configure your project. The package needs CMake 3.15 or later.
+
+```cmake
+find_package(gmv 1.0 CONFIG REQUIRED)
+target_link_libraries(engine PRIVATE gmv::gmv)
+```
+
+The package uses the instruction set of the preset that staged it. To choose another one, set `GMV_ISA` before `find_package`, for example with `-DGMV_ISA=avx2`. A package from the `scalar` preset has no SIMD backend. The toolchain files for Android, iOS and WebAssembly restrict the search for packages, so set `gmv_DIR` to `dist/share/cmake/gmv` there.
 
 ```cpp
+#include <gmv/gmv_batch.h>
 #include <gmv/gmv_compat.h>
 
 const auto projection = gmv::perspective_rz_inf(gmv::radians(60.0f), 16.0f / 9.0f, 0.1f);
 const auto view = gmv::look_at({0, 2, 5}, {0, 0, 0}, {0, 1, 0});
 const auto model = gmv::trs({1, 0, 0}, gmv::quat::identity(), {1, 1, 1});
 const auto clip = gmv::mul(gmv::mul(gmv::mul(projection, view), model), gmv::vec4(0, 0, 0, 1));
+
+// The planes of the camera in world space, for batch::frustum_cull_sphere
+const auto frustum = gmv::batch::frustum_planes(gmv::mul(projection, view));
 ```
 
 Matrices use column-major storage and column vectors. The view is right-handed with −Z forward and +Y up. Standard projections map depth to [0, 1]. Reverse-Z maps the near plane to 1 and the far plane to 0. Use a zero depth clear and a greater-depth comparison for Reverse-Z. For Vulkan framebuffer Y inversion, set `viewport.y = height` and `viewport.height = -height`.
 
-Quaternions use `(x, y, z, w)`. Supply unit rotations to `to_mat4` and TRS. Keep packed `vec3` in CPU or vertex data. Use `vec4` for uniform and storage blocks and verify aggregate offsets against the shader layout. For uploads, copy the object's bytes directly.
+Quaternions use `(x, y, z, w)`. Supply unit rotations to `rotate`, `to_mat4` and TRS. `mul(a, b)` applies `b` first, for matrices and for quaternions. Keep packed `vec3` in CPU or vertex data. Use `vec4` for uniform and storage blocks and verify aggregate offsets against the shader layout. For uploads, copy the object's bytes directly.
 
 The [specification](SPEC.md) defines the ABI and gives the formula of every function. The [edge-case guide](SPEC_EDGE_CASES.md) documents fallback behavior, platform requirements and GLM comparisons. The [handover](HANDOVER.md) records verification and the next engineering phase. To check the links and the math syntax in these files, run `cmake -P tools/check-docs.cmake`.

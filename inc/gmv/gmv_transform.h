@@ -21,8 +21,24 @@ GMV_DETAIL_BEGIN_FUNCTIONS
 // -----------------------------------------------------------------------------
 // Tier A Vector Helpers
 // -----------------------------------------------------------------------------
+[[nodiscard]] inline vec3 operator+(const vec3& a, const vec3& b) noexcept {
+    return vec3(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
 [[nodiscard]] inline vec3 operator-(const vec3& a, const vec3& b) noexcept {
     return vec3(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+[[nodiscard]] inline vec3 operator*(const vec3& v, float s) noexcept {
+    return vec3(v.x * s, v.y * s, v.z * s);
+}
+
+[[nodiscard]] inline vec3 operator*(float s, const vec3& v) noexcept {
+    return v * s;
+}
+
+[[nodiscard]] inline vec3 operator-(const vec3& v) noexcept {
+    return vec3(-v.x, -v.y, -v.z);
 }
 
 [[nodiscard]] GMV_DETAIL_FORCE_INLINE float dot(const vec3& a, const vec3& b) noexcept {
@@ -31,6 +47,10 @@ GMV_DETAIL_BEGIN_FUNCTIONS
 
 [[nodiscard]] GMV_DETAIL_FORCE_INLINE float length_sq(const vec3& v) noexcept {
     return dot(v, v);
+}
+
+[[nodiscard]] inline float length(const vec3& v) noexcept {
+    return detail::square_root(length_sq(v));
 }
 
 [[nodiscard]] GMV_DETAIL_FORCE_INLINE vec3 cross(const vec3& a, const vec3& b) noexcept {
@@ -45,6 +65,31 @@ GMV_DETAIL_BEGIN_FUNCTIONS
 [[nodiscard]] GMV_DETAIL_SIMD_INLINE vec3 normalize(const vec3& v) noexcept {
     const f32x4 unit = detail::normalized(f32x4(v.x, v.y, v.z, 0.0f), f32x4(0.0f));
     return vec3(unit.get(0), unit.get(1), unit.get(2));
+}
+
+[[nodiscard]] inline vec3 lerp(const vec3& a, const vec3& b, float t) noexcept {
+    const vec4 blended = lerp(vec4(a, 0.0f), vec4(b, 0.0f), t);
+    return vec3(blended.x, blended.y, blended.z);
+}
+
+namespace detail {
+
+// Cross product of the first three lanes. The last lane is zero.
+[[nodiscard]] inline f32x4 cross(const f32x4& a, const f32x4& b) noexcept {
+    return pick<1, 2, 0, 3>(a * pick<1, 2, 0, 3>(b) - pick<1, 2, 0, 3>(a) * b);
+}
+
+}  // namespace detail
+
+// Rotates v by q, like mul(to_mat4(q), vec4(v, 0)) but without the matrix.
+// Caller contract: q MUST be unit length (documented in SPEC_EDGE_CASES.md).
+[[nodiscard]] inline vec3 rotate(const quat& q, const vec3& v) noexcept {
+    const f32x4 axis = q.load();
+    const f32x4 from(v.x, v.y, v.z, 0.0f);
+    const f32x4 side = detail::cross(axis, from);
+    const f32x4 half = side * f32x4(q.w) + detail::cross(axis, side);
+    const f32x4 to = from + (half + half);
+    return vec3(to.get(0), to.get(1), to.get(2));
 }
 
 // -----------------------------------------------------------------------------

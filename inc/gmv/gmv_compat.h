@@ -37,6 +37,7 @@ using gmv::dot;
 using gmv::cross;
 using gmv::length;
 using gmv::normalize;
+using gmv::rotate;
 using gmv::slerp;
 using gmv::transpose;
 using gmv::inverse;
@@ -44,6 +45,7 @@ using gmv::value_ptr;
 
 GMV_DETAIL_BEGIN_FUNCTIONS
 
+[[nodiscard]] inline vec3 mix(const vec3& a, const vec3& b, float t) noexcept { return gmv::lerp(a, b, t); }
 [[nodiscard]] inline vec4 mix(const vec4& a, const vec4& b, float t) noexcept { return gmv::lerp(a, b, t); }
 [[nodiscard]] inline mat4 mat4_cast(const quat& q) noexcept { return gmv::to_mat4(q); }
 

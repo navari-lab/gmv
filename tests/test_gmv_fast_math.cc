@@ -96,13 +96,20 @@ TEST_CASE("Fast math keeps ordinary results within rounding", "[gmv][fast]") {
         REQUIRE(close(fast.length4(a), precise.length4(a), 16));
         REQUIRE(close(fast.normalize4(a), precise.normalize4(a)));
         REQUIRE(close(fast.lerp(a, b, t), precise.lerp(a, b, t), 16));
+        REQUIRE(close(fast.add3(u, v), precise.add3(u, v), 8));
         REQUIRE(close(fast.subtract3(u, v), precise.subtract3(u, v), 8));
+        REQUIRE(close(fast.multiply3(u, t), precise.multiply3(u, t), 8));
+        REQUIRE(close(fast.negate3(u), precise.negate3(u)));
         REQUIRE(close(fast.dot3(u, v), precise.dot3(u, v), 192));
+        REQUIRE(close(fast.length3(u), precise.length3(u), 16));
         REQUIRE(close(fast.cross(u, v), precise.cross(u, v), 128));
         REQUIRE(close(fast.normalize3(u), precise.normalize3(u)));
+        REQUIRE(close(fast.lerp3(u, v, t), precise.lerp3(u, v, t), 16));
         REQUIRE(close(fast.dot_quat(p, q), precise.dot_quat(p, q)));
         REQUIRE(close(fast.normalize_quat({a.x, a.y, a.z, a.w}), precise.normalize_quat({a.x, a.y, a.z, a.w})));
         REQUIRE(close(fast.conjugate(p), precise.conjugate(p)));
+        REQUIRE(close(fast.multiply_quat(p, q), precise.multiply_quat(p, q)));
+        REQUIRE(close(fast.rotate(p, u), precise.rotate(p, u), 16));
         REQUIRE(close(fast.nlerp(p, q, t), precise.nlerp(p, q, t), 100));
         REQUIRE(close(fast.slerp(p, q, t), precise.slerp(p, q, t), 100));
 
@@ -116,6 +123,7 @@ TEST_CASE("Fast math keeps ordinary results within rounding", "[gmv][fast]") {
         REQUIRE(close(fast.multiply_vector(m, a), precise.multiply_vector(m, a), 128));
         REQUIRE(close(fast.multiply_matrix(m, n), precise.multiply_matrix(m, n), 128));
         REQUIRE(close(fast.look_at(u, v, {0, 1, 0}), precise.look_at(u, v, {0, 1, 0}), 100));
+        REQUIRE(close(fast.frustum_planes(n), precise.frustum_planes(n), 16));
         const auto inverse = fast.inverse(m);
         REQUIRE(close(inverse, precise.inverse(m), 32));
         for (int c = 0; c < 4; ++c) {
@@ -140,6 +148,17 @@ TEST_CASE("Fast math keeps every fallback", "[gmv][fast]") {
                     const gmv::vec4 a(x, -x, 1, y), b(y, 2, -y, -y);
                     REQUIRE(close(fast.lerp(a, b, t), precise.lerp(a, b, t),
                                   std::max({2.0f, std::fabs(x), std::fabs(y)})));
+                }
+            }
+            if (std::isfinite(x) && std::isfinite(y)) {
+                // Open, closed and remote sides, next to ordinary ones
+                const gmv::mat4 m({x, y, 0, 0}, {}, {0, 0, x, 0}, {y, -y, -1, 1});
+                const auto a = fast.frustum_planes(m), b = precise.frustum_planes(m);
+                for (int p = 0; p < 6; ++p) {
+                    CAPTURE(p);
+                    const auto &c = a.planes[p], &d = b.planes[p];
+                    REQUIRE(close(gmv::vec3(c.nx, c.ny, c.nz), gmv::vec3(d.nx, d.ny, d.nz)));
+                    REQUIRE(close(c.d, d.d, std::fabs(d.d)));
                 }
             }
             for (float z : values) {
@@ -172,6 +191,7 @@ TEST_CASE("Fast math keeps every fallback", "[gmv][fast]") {
     for (float x : {1e-22f, 3e-20f, 1e-19f, 0.7f, 1e18f}) {
         CAPTURE(x);
         REQUIRE(close(fast.length4({x, 0, 0, 0}), precise.length4({x, 0, 0, 0}), x));
+        REQUIRE(close(fast.length3({x, 0, 0}), precise.length3({x, 0, 0}), x));
     }
 
     gmv::vec3 vectors[2];
@@ -198,17 +218,25 @@ TEST_CASE("Fast math rejects the same matrices and projections", "[gmv][fast]") 
                 auto m = valid;
                 m[c][r] = invalid;
                 REQUIRE(floats(fast.inverse(m)) == floats(identity));
+                REQUIRE(floats(fast.frustum_planes(m)) == floats(precise.frustum_planes(m)));
             }
         }
     }
+    for (float limit : {kNaN, -kNaN, kInf, -kInf}) {
+        REQUIRE(floats(fast.inverse_above(valid, limit)) == floats(identity));
+    }
+    for (float limit : {0.0f, -0.0f, -1.0f, -kMax}) {
+        REQUIRE(floats(fast.inverse_above(valid, limit)) == floats(fast.inverse(valid)));
+    }
     Random random;
+    int rejected = 0;
     for (int trial = 0; trial < 2000; ++trial) {
-        // Small integers have exact minors, and each row gets its own scale.
+        // Small integers have exact minors. Each row and matrix gets its own scale.
         gmv::mat4 m;
         for (int c = 0; c < 4; ++c) {
             for (int r = 0; r < 4; ++r) {
                 const float value = trial % 2 != 0 && c == 3 ? m[0][r] - 2 * m[2][r] : std::floor(random.real(9));
-                m[c][r] = c == 3 && trial % 2 != 0 ? value : std::ldexp(value, 8 * r);
+                m[c][r] = c == 3 && trial % 2 != 0 ? value : std::ldexp(value, 8 * r - 40 * (trial % 3));
             }
         }
         CAPTURE(trial);
@@ -218,7 +246,11 @@ TEST_CASE("Fast math rejects the same matrices and projections", "[gmv][fast]") 
             magnitude = std::fmax(magnitude, std::fabs(entry));
         }
         REQUIRE(same_choice(fast.inverse(m), expected, identity, magnitude));
+        const auto limited = precise.inverse_above(m, gmv::kEpsilonSq);
+        rejected += floats(limited) != floats(expected);
+        REQUIRE(same_choice(fast.inverse_above(m, gmv::kEpsilonSq), limited, identity, magnitude));
     }
+    REQUIRE(rejected > 500);
 
     constexpr float tiny = std::numeric_limits<float>::denorm_min();
     constexpr std::array<float, 12> values{0.0f, -1.0f, 1.0f, 3.0f, gmv::kEpsilon, 1e-30f, tiny, kMax, -kMax, kInf, -kInf, kNaN};

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 // Fast math lets the compiler assume that NaN and infinity never occur, reorder
 // sums and fuse multiply-adds. fast_math.h keeps the guards and the batch results.
@@ -96,6 +97,13 @@ using f32x4 = xsimd::make_sized_batch_t<float, 4>;
 GMV_DETAIL_BEGIN_FUNCTIONS
 namespace detail {
 using xsimd::fma;
+
+// The lanes X, Y, Z and W of v, in this order.
+template <std::uint32_t X, std::uint32_t Y, std::uint32_t Z, std::uint32_t W>
+[[nodiscard]] GMV_DETAIL_FORCE_INLINE f32x4 pick(const f32x4& v) noexcept {
+    return xsimd::swizzle(v, xsimd::batch_constant<std::uint32_t, f32x4::arch_type, X, Y, Z, W>());
+}
+
 // xsimd groups XZ and YW in its SSE2 and WebAssembly horizontal sums. Match the
 // scalar, SSE3 and NEON grouping, (X + Y) + (Z + W), so a one-ULP difference
 // cannot change a normalization decision.
@@ -179,6 +187,11 @@ namespace detail {
 
 [[nodiscard]] inline f32x4 fma(const f32x4& a, const f32x4& b, const f32x4& c) noexcept {
     return a * b + c;
+}
+
+template <std::uint32_t X, std::uint32_t Y, std::uint32_t Z, std::uint32_t W>
+[[nodiscard]] inline f32x4 pick(const f32x4& v) noexcept {
+    return f32x4(v.get(X), v.get(Y), v.get(Z), v.get(W));
 }
 
 }  // namespace detail

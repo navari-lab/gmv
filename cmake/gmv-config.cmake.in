@@ -1,0 +1,33 @@
+# Lets another project call find_package(gmv) and link gmv::gmv. The package uses
+# the instruction set it was built for, unless the project sets GMV_ISA first.
+cmake_policy(VERSION 3.15)
+if(TARGET gmv::gmv)
+    return()
+endif()
+
+set(_gmv_isa "@GMV_ISA@")
+if(GMV_ISA)
+    set(_gmv_isa "${GMV_ISA}")
+endif()
+
+if(NOT CMAKE_CXX_COMPILER_LOADED)
+    set(gmv_NOT_FOUND_MESSAGE "gmv needs a C++ compiler. Enable the language CXX before find_package(gmv).")
+else()
+    include("${CMAKE_CURRENT_LIST_DIR}/gmv-options.cmake")
+    gmv_compile_options("${_gmv_isa}" _gmv_options gmv_NOT_FOUND_MESSAGE)
+    if("@GMV_ISA@" STREQUAL "scalar" AND NOT _gmv_isa STREQUAL "scalar" AND NOT gmv_NOT_FOUND_MESSAGE)
+        set(gmv_NOT_FOUND_MESSAGE "This package has no SIMD backend. Install gmv with GMV_ISA=${_gmv_isa} instead.")
+    endif()
+endif()
+
+if(gmv_NOT_FOUND_MESSAGE)
+    set(gmv_FOUND FALSE)
+else()
+    include("${CMAKE_CURRENT_LIST_DIR}/gmv-targets.cmake")
+    target_compile_options(gmv::gmv INTERFACE "${_gmv_options}")
+    if(_gmv_isa STREQUAL "scalar")
+        target_compile_definitions(gmv::gmv INTERFACE "$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:GMV_FORCE_SCALAR=1>")
+    endif()
+endif()
+unset(_gmv_isa)
+unset(_gmv_options)

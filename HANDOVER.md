@@ -8,8 +8,10 @@ Read [SPEC.md](SPEC.md) and [SPEC_EDGE_CASES.md](SPEC_EDGE_CASES.md) before chan
 - [Fast math](inc/gmv/detail/fast_math.h) support has three parts. Functions compiled with fast math have their own inline namespace, so the linker keeps them apart from precise ones. GCC and Clang get empty `asm` statements that hide a value from the optimizer. MSVC compiles `distance_sq`, `trs_update`, `inverse`, `look_at` and the projections with precise math through `float_control`, and the culling loops without fused multiply-add.
 - [Batch kernels](inc/gmv/gmv_batch.h) use a single-entity scalar loop or native-width SIMD with a scalar remainder. Both round in the same order, so a result never depends on the array position or the instruction set. The four-lane TRS path copies translations separately. Wider kernels store translations with each block. Unit quaternion components are doubled once per entity.
 - Sphere culling recognizes paired XYZ bounds, reuses projections for opposing normals and handles general six-plane frusta. Ordered float arithmetic keeps boundary comparisons consistent. Eight-lane blocks can reject the whole group after the first plane pair. Mask output uses four-bit expansion, AVX-512 byte masks where available, NEON narrowing or SVE narrowing stores.
-- [Parity tests](tests/test_gmv_edges.cc) cover all four-bit visibility patterns, oblique tangency, invalid input, offset buffers, scalar remainders and a hash of the batch results. [The benchmark](tools/benchmark.cc) validates all three kernels against independent scalar calculations. Run it from the matching build preset with `--target benchmark`.
+- The [quaternion product](inc/gmv/gmv_ops.h), the [rotation of a vector](inc/gmv/gmv_transform.h) and the [frustum planes](inc/gmv/gmv_batch.h) use no fused multiply-add, so their results are reproducible. The planes come from the rows of the matrix, in double precision.
+- [Parity tests](tests/test_gmv_edges.cc) cover all four-bit visibility patterns, oblique tangency, invalid input, offset buffers and scalar remainders. They also hash the results of every reproducible function. [The benchmark](tools/benchmark.cc) validates all three kernels against independent scalar calculations. Run it from the matching build preset with `--target benchmark`.
 - [The build](CMakeLists.txt) shares fetched sources between presets and keeps one download step per CMake generator. Compiler flags apply to C++ sources only. An explicit ISA profile fails to compile if another backend gets selected.
+- [The CMake package](cmake/gmv-config.cmake.in) chooses the compiler options in the project that uses it, with the same [function](cmake/gmv-options.cmake) as a source build. A [test](tests/check_package.cmake) installs the package and builds a [small project](tests/package/CMakeLists.txt) with it.
 - [CI](.github/workflows/ci.yml) runs the presets on every push to `main` and every pull request. Branch protection needs only the `All checks` job.
 
 ## RC1 hardening review
@@ -23,6 +25,7 @@ Read [SPEC.md](SPEC.md) and [SPEC_EDGE_CASES.md](SPEC_EDGE_CASES.md) before chan
 A second review covered every header, the build files and the tests. It found and fixed the following.
 
 - **Inverse**. Elimination still inverted some singular matrices. In a run over 1,737,941 of them it returned a result for 199,319. The function now divides the adjugate by the determinant and compares the determinant with its own rounding error. None of these matrices passes now, and the call takes 40% of the earlier time. [Operations](inc/gmv/gmv_ops.h)
+- **Small scales**. `inverse` also had a fixed limit of `1e-12` for the determinant. It rejected valid matrices, such as a uniform scale below `1e-4` or an orthographic box above 15,874 units. The comparison with the rounding error does not need that limit, so `inverse(m)` no longer has one. Unity, Unreal, Godot and Cocos document no such limit either. A caller who wants one uses `inverse(m, min_determinant)`, and `inverse(m, 1e-12f)` gives the same bits as before. [Rules and limits](SPEC_EDGE_CASES.md#extreme-ranges-and-singular-inputs)
 - **Distance**. SIMD lanes used fused multiply-add and the scalar remainder did not. About 11% of random inputs gave a result that depended on the array position. [Batch kernels](inc/gmv/gmv_batch.h)
 - **Normalization**. Vectors with an overflowing squared length were divided by their largest component, which could round differently from the same direction at a normal length. The scale is now an exact power of two.
 - **Slerp**. A weight near the end of the float range gave NaN, because its angle overflowed. The function now returns the identity.
@@ -35,11 +38,11 @@ A second review covered every header, the build files and the tests. It found an
 - **iOS**. The presets use Ninja like all others, so one checkout can build every preset.
 - **Specification**. The formulas use the notation that GitHub renders correctly. The earlier notation lost backslashes and underscores there. Section 2 covers every public function, and a script compared the formulas with the code.
 
-Three new test cases fail on the earlier headers: the scale of a normalized vector, singular matrices of mixed scale, and equal bits in lanes and remainder. With GCC 13, all four fast-math test cases fail without the new checks.
+Four new test cases fail on the earlier headers: the scale of a normalized vector, singular matrices of mixed scale, the inverse at small scales, and equal bits in lanes and remainder. A fifth covers the limit of `inverse(m, min_determinant)`. With GCC 13, all four fast-math test cases fail without the new checks.
 
 ## Results
 
-The current code passed all 31 test cases and the benchmark checks on these targets.
+The current code passed all 40 test cases and the benchmark checks on these targets. MSVC 19.44 and the 32-bit MSVC build last ran before the second `inverse`, the quaternion product, `rotate` and `frustum_planes` were added.
 
 | Target | Compiler | Run on |
 | --- | --- | --- |
@@ -53,7 +56,7 @@ The current code passed all 31 test cases and the benchmark checks on these targ
 | RISC-V, ppc64le and big-endian s390x | GCC 13 | QEMU |
 | WebAssembly SIMD | Emscripten 7.0.5 | Node.js |
 
-The Debug and sanitizer builds passed on Linux and Windows, and the flush-to-zero build passed on Linux. Link-time optimization passed with GCC and MSVC. No build gave a warning. With MSVC 19.50, every header also compiles on its own in C++17, C++20 and the latest mode, with and without exceptions and RTTI. CMake 3.25.0, 3.28, 3.31 and 4.5.2 configured the project.
+The Debug and sanitizer builds passed on Linux and Windows, and the flush-to-zero build passed on Linux. Link-time optimization passed with GCC and MSVC. No build gave a warning. With MSVC 19.50, every header also compiles on its own in C++17, C++20 and the latest mode, with and without exceptions and RTTI. CMake 3.25.0, 3.28, 3.31 and 4.5.2 configured the project. Projects with the installed package built with CMake 3.15, 3.16, 3.18, 3.22, 3.25, 3.28 and 4.5, GCC 9 to 14, Clang 10 to 20 and Emscripten.
 
 The clang-cl 18 builds needed the definition `_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`, because the installed standard library asks for Clang 19. Microsoft does not support that combination. The Windows image of CI brings a newer clang-cl and needs no override.
 
@@ -64,14 +67,13 @@ See [BENCHMARKS.md](BENCHMARKS.md) for the measurements.
 ## Open decisions
 
 - **FMA with MSVC**. For four lanes, xsimd uses FMA only if the compiler defines `__FMA__` and `__SSE__`, and MSVC defines neither. In a test on two MSVC versions, defining both made a chain of matrix products 7% to 38% faster but `mat4 * mat4` on its own up to 33% slower. The presets therefore do not define them.
-- **Small scales**. `inverse` returns the identity for a uniform scale below about `1e-4`, because the specification fixes the determinant cutoff at `1e-12`. The comparison with the rounding error detects singular matrices without that cutoff. Removing it would accept such scales and change the contract.
-- **Missing operations**. The library has no quaternion product, no rotation of a vector by a quaternion, few vec3 operators and no extraction of frustum planes from a matrix. Callers have to write their own. There is also no CMake package file, so `find_package(gmv)` does not work.
+- **Missing operations**. No function builds a quaternion from an axis and an angle or from a matrix. Callers have to write their own.
 
 ## Cross-platform test commands
 
 CI runs most of these commands. Use them to reproduce a failure or to test other hardware. Use a shell at the repository root on each target host. Install CMake 3.25 or later, Ninja and a C++17 compiler. The first configure fetches the pinned dependencies unless you supply local sources. Run each block in order and stop on a failed command. Use separate build directories for different toolchains.
 
-CTest runs the oracle suite and the benchmark. Use `-V` to see the backend, lane count and timings. Expect two passing entries in Release and five in native Debug. Record the compiler, backend, lane count and results. Check mixed visibility masks, offset buffers, tangent spheres and partial blocks on NEON and SVE. [Presets](CMakePresets.json) · [Test registration](CMakeLists.txt)
+CTest runs the oracle suite and the benchmark. Native builds also install the CMake package and build a small project with it. Use `-V` to see the backend, lane count and timings. Expect three passing entries in native Release builds, nine in native Debug builds and two in cross-compiled and mobile builds. Record the compiler, backend, lane count and results. Check mixed visibility masks, offset buffers, tangent spheres and partial blocks on NEON and SVE. [Presets](CMakePresets.json) · [Test registration](CMakeLists.txt)
 
 ### Windows with MSVC
 

@@ -14,9 +14,10 @@ string(MAKE_C_IDENTIFIER "${CMAKE_GENERATOR}" generator)
 add_library(gmv INTERFACE)
 add_library(gmv::gmv ALIAS gmv)
 target_compile_features(gmv INTERFACE cxx_std_17)
-target_include_directories(gmv INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/inc")
+target_include_directories(gmv INTERFACE
+    "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/inc>" "$<INSTALL_INTERFACE:include>")
 if(GMV_ISA STREQUAL "scalar")
-    target_compile_definitions(gmv INTERFACE GMV_FORCE_SCALAR=1)
+    target_compile_definitions(gmv INTERFACE "$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:GMV_FORCE_SCALAR=1>")
 else()
     FetchContent_Declare(xsimd
         URL https://codeload.github.com/xtensor-stack/xsimd/tar.gz/refs/tags/14.0.0
@@ -26,7 +27,7 @@ else()
         # reads BUILD_TESTS from the cache and installs more files.
         SOURCE_SUBDIR include)
     FetchContent_MakeAvailable(xsimd)
-    target_include_directories(gmv SYSTEM INTERFACE "${xsimd_SOURCE_DIR}/include")
+    target_include_directories(gmv SYSTEM INTERFACE "$<BUILD_INTERFACE:${xsimd_SOURCE_DIR}/include>")
     install(DIRECTORY "${xsimd_SOURCE_DIR}/include/xsimd" DESTINATION include COMPONENT gmv)
     install(FILES "${xsimd_SOURCE_DIR}/LICENSE" DESTINATION share/licenses/xsimd COMPONENT gmv)
 endif()
@@ -34,68 +35,27 @@ endif()
 install(DIRECTORY inc/gmv DESTINATION include COMPONENT gmv)
 install(FILES LICENSE DESTINATION share/licenses/gmv COMPONENT gmv)
 
-set(clang_cl OFF)
-if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    set(clang_cl ON)
-endif()
+# The package for find_package(gmv). A parent project that exports a library with
+# gmv in its interface needs the export set as well.
+include(CMakePackageConfigHelpers)
+set(package "${CMAKE_CURRENT_BINARY_DIR}/package")
+configure_file(cmake/gmv-config.cmake.in "${package}/gmv-config.cmake" @ONLY)
+write_basic_package_version_file("${package}/gmv-config-version.cmake"
+    COMPATIBILITY SameMajorVersion ARCH_INDEPENDENT)
+install(FILES cmake/gmv-options.cmake "${package}/gmv-config.cmake" "${package}/gmv-config-version.cmake"
+    DESTINATION share/cmake/gmv COMPONENT gmv)
+install(TARGETS gmv EXPORT gmv-targets)
+install(EXPORT gmv-targets NAMESPACE gmv:: DESTINATION share/cmake/gmv COMPONENT gmv)
 
-# Plane classification must round in the same order across lanes and tails. A
-# target with fast math does not need the option. It can set the target property
-# GMV_FAST_MATH, so the compiler may still fuse in the other code of that target.
-# The property also defines the macro GMV_FAST_MATH for the headers, because some
-# compilers do not report every fast-math option. The value may be a generator
-# expression such as $<CONFIG:Release>.
-set(flags)
+include(cmake/gmv-options.cmake)
+gmv_compile_options("${GMV_ISA}" options error)
+if(error)
+    message(FATAL_ERROR "${error}")
+endif()
+target_compile_options(gmv INTERFACE "$<BUILD_INTERFACE:${options}>")
+# The target property GMV_FAST_MATH also defines the macro for the headers, because
+# some compilers do not report every fast-math option.
 set(fast "$<BOOL:$<GENEX_EVAL:$<TARGET_PROPERTY:GMV_FAST_MATH>>>")
-set(precise "$<NOT:${fast}>")
-if(clang_cl)
-    list(APPEND flags "$<${precise}:/clang:-ffp-contract=off>")
-elseif(NOT MSVC)
-    list(APPEND flags "$<${precise}:-ffp-contract=off>")
-endif()
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    # Clang warns if that option changes a part of -ffast-math or -ffp-model. The
-    # warning had another name before Clang 18.
-    include(CheckCXXCompilerFlag)
-    foreach(name IN ITEMS overriding-option overriding-t-option)
-        string(MAKE_C_IDENTIFIER "GMV_WNO_${name}" known)
-        check_cxx_compiler_flag(-Wno-${name} ${known})
-        if(${known})
-            list(APPEND flags "$<${precise}:-Wno-${name}>")
-            break()
-        endif()
-    endforeach()
-endif()
-
-if(GMV_ISA STREQUAL "sse42" AND MSVC AND NOT clang_cl)
-    if(MSVC_VERSION LESS 1944)
-        message(FATAL_ERROR "The SSE4.2 profile requires a recent MSVC with /arch:SSE4.2")
-    endif()
-    # MSVC defines no macro for SSE4.2, and xsimd tests the one of GCC and Clang.
-    list(APPEND flags /arch:SSE4.2 /D__SSE4_2__)
-elseif(GMV_ISA STREQUAL "sse42")
-    list(APPEND flags -msse4.2)
-elseif(GMV_ISA MATCHES "^avx(2|512)$" AND MSVC)
-    string(TOUPPER "${GMV_ISA}" arch)
-    list(APPEND flags "/arch:${arch}")
-elseif(GMV_ISA STREQUAL "avx2")
-    list(APPEND flags -mavx2 -mfma)
-elseif(GMV_ISA STREQUAL "avx512")
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 10)
-        message(FATAL_ERROR "The AVX-512 profile requires GCC 10 or later")
-    endif()
-    list(APPEND flags -march=skylake-avx512)
-elseif(GMV_ISA STREQUAL "arm64" AND NOT MSVC)
-    list(APPEND flags -march=armv8-a)
-elseif(GMV_ISA STREQUAL "sve" AND NOT MSVC)
-    list(APPEND flags -march=armv8-a+sve -msve-vector-bits=256)
-elseif(GMV_ISA STREQUAL "wasm" AND EMSCRIPTEN)
-    list(APPEND flags -msimd128)
-elseif(NOT GMV_ISA MATCHES "^(baseline|scalar)$")
-    message(FATAL_ERROR "Unsupported GMV_ISA for this compiler: ${GMV_ISA}")
-endif()
-# Only C++ sources take these flags. A consumer may also contain NASM or Swift.
-target_compile_options(gmv INTERFACE "$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${flags}>")
 target_compile_definitions(gmv INTERFACE
     "$<$<AND:$<COMPILE_LANGUAGE:CXX,OBJCXX>,${fast}>:GMV_FAST_MATH=1>")
 
@@ -178,10 +138,25 @@ if(GMV_TESTS)
         if(PROJECT_IS_TOP_LEVEL)
             add_custom_target(benchmark COMMAND gmv_bench DEPENDS gmv_bench VERBATIM)
         endif()
+        # A second project finds the installed package with the same tools.
+        set(settings)
+        foreach(entry IN ITEMS CMAKE_CXX_COMPILER CMAKE_CXX_FLAGS CMAKE_MAKE_PROGRAM CMAKE_TOOLCHAIN_FILE
+                CMAKE_GENERATOR_PLATFORM CMAKE_GENERATOR_TOOLSET CMAKE_OSX_ARCHITECTURES)
+            if(${entry})
+                list(APPEND settings "-D${entry}=${${entry}}")
+            endif()
+        endforeach()
+        if(xsimd_SOURCE_DIR)
+            list(APPEND settings "-DFETCHCONTENT_SOURCE_DIR_XSIMD=${xsimd_SOURCE_DIR}")
+        endif()
+        add_test(NAME package COMMAND "${CMAKE_COMMAND}" "-Dsource=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}" "-Dconfig=$<CONFIG>" "-Dgenerator=${CMAKE_GENERATOR}"
+            "-Dsettings=${settings}" "-Disa=${GMV_ISA}" "-Dbackend=${backend_${GMV_ISA}}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_package.cmake")
         if(CMAKE_BUILD_TYPE STREQUAL "Debug")
             add_executable(gmv_assert tests/test_gmv_assert.cc)
             target_link_libraries(gmv_assert PRIVATE gmv::gmv)
-            foreach(operation IN ITEMS projection inverse inverse-repeated)
+            foreach(operation IN ITEMS projection inverse inverse-repeated inverse-range inverse-limit frustum)
                 add_test(NAME "assert-${operation}" COMMAND "${CMAKE_COMMAND}"
                     "-Dprobe=$<TARGET_FILE:gmv_assert>" "-Doperation=${operation}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_assert.cmake")

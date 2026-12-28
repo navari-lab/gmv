@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -36,6 +38,14 @@ struct alignas(16) Plane {
     float nz = 0.0f;
     float d  = 0.0f;
 };
+
+// The planes of a view volume, in the order that frustum_planes documents.
+struct Frustum {
+    Plane planes[6];
+};
+
+static_assert(sizeof(Plane) == 16 && is_gpu_aligned_v<Plane>);
+static_assert(sizeof(Frustum) == 96 && is_gpu_aligned_v<Frustum>);
 
 // One float array per component. Input rotations are unit quaternions.
 struct Trs {
@@ -228,6 +238,61 @@ inline void distance_sq(std::size_t count,
         const real dz = real(pz[i]) - real(ref_z);
         out_dist_sq[i] = dx * dx + dy * dy + dz * dz;
     }
+}
+
+// -----------------------------------------------------------------------------
+// Frustum Planes of a Projection Matrix
+// The planes are in the space that the matrix maps from: view space for a
+// projection, world space for projection * view.
+// Order: left, right, bottom, top, z >= 0, z <= w. The last two are near and far
+// for the _zo projections, far and near for the _rz projections.
+// A side without a boundary, such as the far side of perspective_rz_inf, gets a
+// zero normal and the offset FLT_MAX. No sphere is outside of such a plane.
+// -----------------------------------------------------------------------------
+
+namespace detail {
+
+// The points where the rows a and b of a matrix give a + sign * b >= 0.
+[[nodiscard]] inline Plane clip_plane(const vec4& a, double sign, const vec4& b) noexcept {
+    const double x = double(a.x) + sign * double(b.x);
+    const double y = double(a.y) + sign * double(b.y);
+    const double z = double(a.z) + sign * double(b.z);
+    const double d = double(a.w) + sign * double(b.w);
+    const double length = std::sqrt(x * x + y * y + z * z);
+    Plane plane;
+    if (length > 0.0) {
+        plane.nx = static_cast<float>(x / length);
+        plane.ny = static_cast<float>(y / length);
+        plane.nz = static_cast<float>(z / length);
+    }
+    // Keep a remote plane inside the float range. With a zero normal the limit is
+    // zero, so the sign of the constant decides.
+    const double limit = length * double(kFloatMax);
+    plane.d = d >= limit ? kFloatMax : d <= -limit ? -kFloatMax : static_cast<float>(d / length);
+    return plane;
+}
+
+}  // namespace detail
+
+[[nodiscard]] inline Frustum frustum_planes(const mat4& m) noexcept {
+    for (const vec4& column : m.cols) {
+        if (!detail::all_finite(GMV_DETAIL_OPAQUE(column.load()))) {
+            assert(false && "gmv::batch::frustum_planes requires finite entries");
+            Frustum open;
+            for (Plane& plane : open.planes) {
+                plane.d = detail::kFloatMax;
+            }
+            return open;
+        }
+    }
+    const vec4 x(m[0].x, m[1].x, m[2].x, m[3].x);
+    const vec4 y(m[0].y, m[1].y, m[2].y, m[3].y);
+    const vec4 z(m[0].z, m[1].z, m[2].z, m[3].z);
+    const vec4 w(m[0].w, m[1].w, m[2].w, m[3].w);
+    // Vulkan clips z against 0 and not against -w, so one plane is row z alone.
+    return {{detail::clip_plane(w, 1.0, x), detail::clip_plane(w, -1.0, x),
+             detail::clip_plane(w, 1.0, y), detail::clip_plane(w, -1.0, y),
+             detail::clip_plane(vec4(0.0f), 1.0, z), detail::clip_plane(w, -1.0, z)}};
 }
 
 GMV_DETAIL_MATH_POP

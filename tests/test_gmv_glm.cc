@@ -82,5 +82,17 @@ TEST_CASE("GLM scalar-last quaternion comparisons", "[gmv][glm]") {
         for (float t : {0.0f, 0.25f, 0.5f, 0.9f, 1.0f}) {
             check_quat(gmv::slerp(a, b, t), glm::slerp(reference(a), reference(b), double(t)));
         }
+        check_quat(gmv::mul(a, b), reference(a) * reference(b));
+        check_quat(gmv::mul(b, a), reference(b) * reference(a));
+        const auto rotated = gmv::compat::rotate(gmv::mul(a, b), gmv::vec3(3, -5, 7));
+        const auto expected = reference(a) * (reference(b) * glm::dvec3(3, -5, 7));
+        const auto blended = gmv::compat::mix(gmv::vec3(3, -5, 7), rotated, 0.25f);
+        const auto mixed = glm::mix(glm::dvec3(3, -5, 7), expected, 0.25);
+        for (int i = 0; i < 3; ++i) {
+            CAPTURE(i);
+            REQUIRE(std::fabs(rotated[i] - expected[i]) <= 1e-5);
+            REQUIRE(std::fabs(blended[i] - mixed[i]) <= 1e-5);
+        }
+        REQUIRE(std::fabs(gmv::compat::length(rotated) - glm::length(expected)) <= 1e-5);
     }
 }

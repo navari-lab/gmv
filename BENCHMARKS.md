@@ -170,6 +170,8 @@ The [cross-platform review](HANDOVER.md#cross-platform-review) replaced the algo
 
 A single `inverse` call fell from **176.4 ns to 68.1 ns**. Its accuracy did not change. Against a 113-bit reference, the largest error is 6.0e-8 of the largest element in the same column. The comparison covers 1.4 million matrices, among them transforms with scales from 1e-3 to 1e3, view-projection products and rows scaled by 1e10.
 
+Later the fixed limit for the determinant became an argument of a second function. The time of a call did not change beyond the noise of about 2 ns. Transforms with uniform scales down to 1e-36 reach the same accuracy.
+
 `distance_sq` now returns the same bits in a SIMD lane and in the scalar remainder. The table shows the median time of one call before and after the change. Lower is faster.
 
 | Entities | SSE2 | AVX2 | AVX-512 |
