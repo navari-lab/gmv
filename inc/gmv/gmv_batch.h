@@ -9,9 +9,11 @@
 #pragma once
 
 #include <cmath>
-#include <cstring>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
+#include <type_traits>
 
 #include "gmv_types.h"
 
@@ -102,6 +104,8 @@ namespace detail {
 // Bulk Squared Distance (SoA)
 // Computes out_dist_sq[i] = (px[i] - ref_x)^2 + (py[i] - ref_y)^2 + (pz[i] - ref_z)^2
 // Ideal for RTS/MOBA LOD selection, fog-of-war radius, and spell range checks.
+// SIMD lanes round like the scalar remainder. A range check therefore never
+// depends on the array position, the lane count or fused multiply-add support.
 // -----------------------------------------------------------------------------
 inline void distance_sq(std::size_t count,
                         const float* px,
@@ -122,9 +126,7 @@ inline void distance_sq(std::size_t count,
         const f32xN dy = f32xN::load_unaligned(py + i) - ry;
         const f32xN dz = f32xN::load_unaligned(pz + i) - rz;
 
-        f32xN d2 = dx * dx;
-        d2 = xsimd::fma(dy, dy, d2);
-        d2 = xsimd::fma(dz, dz, d2);
+        const f32xN d2 = dx * dx + dy * dy + dz * dz;
         d2.store_unaligned(out_dist_sq + i);
     }
 #endif

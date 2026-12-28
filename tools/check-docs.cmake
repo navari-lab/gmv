@@ -1,0 +1,51 @@
+# Checks relative links and math in the Markdown files. Run it from any folder.
+# GitHub runs Markdown before MathJax. Only ```math fences and $`...`$ keep the
+# backslashes and underscores of a formula intact.
+cmake_minimum_required(VERSION 3.25)
+set(root "${CMAKE_CURRENT_LIST_DIR}/..")
+file(GLOB documents RELATIVE "${root}" "${root}/*.md")
+
+foreach(document IN LISTS documents)
+    file(READ "${root}/${document}" text)
+
+    # Brackets nest in CMake lists, so mark each link target without them.
+    string(REPLACE "](" "@(" links "${text}")
+    string(REGEX MATCHALL "@\\([^) ]+" links "${links}")
+    foreach(link IN LISTS links)
+        string(SUBSTRING "${link}" 2 -1 link)
+        if(link MATCHES "^[a-z]+:")
+            continue()
+        endif()
+        string(REGEX MATCH "^([^#]*)#?(.*)$" link "${link}")
+        set(target "${CMAKE_MATCH_1}")
+        set(anchor "${CMAKE_MATCH_2}")
+        if(target STREQUAL "")
+            set(target "${document}")
+        endif()
+        if(NOT EXISTS "${root}/${target}")
+            message(SEND_ERROR "${document}: no file for the link ${link}")
+        elseif(NOT anchor STREQUAL "")
+            file(STRINGS "${root}/${target}" headings REGEX "^#+ ")
+            string(TOLOWER "${headings}" headings)
+            string(REGEX REPLACE "[^a-z0-9 _;-]" "" headings "${headings}")
+            string(REPLACE " " "-" headings "${headings}")
+            if(NOT "-${anchor}" IN_LIST headings)
+                message(SEND_ERROR "${document}: no heading for the link ${link}")
+            endif()
+        endif()
+    endforeach()
+
+    if(text MATCHES "(```math|\\$`)[^`]*\\\\(operatorname|boldsymbol)")
+        message(SEND_ERROR "${document}: GitHub does not render \\${CMAKE_MATCH_2}")
+    endif()
+    # Drop fences, inline math and inline code. No dollar sign may remain.
+    string(REGEX REPLACE "\n```[^`]*\n```" "" prose "${text}")
+    string(REGEX REPLACE "\\$`[^`]*`\\$" "" prose "${prose}")
+    string(REGEX REPLACE "`[^`\n]*`" "" prose "${prose}")
+    if(prose MATCHES "[^\n]*\\$[^\n]*")
+        message(SEND_ERROR "${document}: write math as \$`...`\$ or in a ```math fence: ${CMAKE_MATCH_0}")
+    endif()
+endforeach()
+
+list(LENGTH documents count)
+message(STATUS "Checked ${count} Markdown files")

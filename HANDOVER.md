@@ -1,42 +1,84 @@
 # RC1 backend handover
 
-Read [SPEC.md](SPEC.md) and [SPEC_EDGE_CASES.md](SPEC_EDGE_CASES.md) before changing the implementation. [README.md](README.md) lists the build, test, dependency and distribution commands.
+Read [SPEC.md](SPEC.md) and [SPEC_EDGE_CASES.md](SPEC_EDGE_CASES.md) before changing the implementation. [README.md](README.md) lists the build, test, dependency and distribution commands. [CLAUDE.md](CLAUDE.md) holds the rules for coding agents.
 
 ## Implementation
 
 - [Backend selection](inc/gmv/detail/backend.h) chooses a fixed four-component implementation for Tier A. The scalar preset works without xsimd. The default direct-include path falls back automatically if compatible headers or SIMD support are absent. Compile all translation units with the same backend, ISA and precise floating-point options.
-- [Batch kernels](inc/gmv/gmv_batch.h) use a single-entity scalar loop or native-width SIMD with a scalar remainder. The four-lane TRS path copies translations separately. Wider kernels store translations with each block. Unit quaternion components are doubled once per entity.
+- [Batch kernels](inc/gmv/gmv_batch.h) use a single-entity scalar loop or native-width SIMD with a scalar remainder. Both round in the same order, so a result never depends on the array position or the instruction set. The four-lane TRS path copies translations separately. Wider kernels store translations with each block. Unit quaternion components are doubled once per entity.
 - Sphere culling recognizes paired XYZ bounds, reuses projections for opposing normals and handles general six-plane frusta. Ordered float arithmetic keeps boundary comparisons consistent. Eight-lane blocks can reject the whole group after the first plane pair. Mask output uses four-bit expansion, AVX-512 byte masks where available, NEON narrowing or SVE narrowing stores.
-- [Parity tests](tests/test_gmv_edges.cc) cover all four-bit visibility patterns, oblique tangency, invalid input, offset buffers and scalar remainders. [The benchmark](tools/benchmark.cc) validates all three kernels against independent scalar calculations. Run it from the matching build preset with `--target benchmark`.
+- [Parity tests](tests/test_gmv_edges.cc) cover all four-bit visibility patterns, oblique tangency, invalid input, offset buffers, scalar remainders and a hash of the batch results. [The benchmark](tools/benchmark.cc) validates all three kernels against independent scalar calculations. Run it from the matching build preset with `--target benchmark`.
+- [The build](CMakeLists.txt) shares fetched sources between presets and keeps one download step per CMake generator. Compiler flags apply to C++ sources only. An explicit ISA profile fails to compile if another backend gets selected.
+- [CI](.github/workflows/ci.yml) runs the presets on every push to `main` and every pull request. Branch protection needs only the `All checks` job.
 
 ## RC1 hardening review
 
 - **Normalization**. SSE2 now adds XY and ZW before combining the two sums. The original XZ and YW grouping rounded the regression vector one ULP above the cutoff. At squared length `1e-12f`, vectors return zero and quaternions return identity. [Backend](inc/gmv/detail/backend.h)
-- **Inverse**. Elimination cross-multiplies the remaining coefficients before dividing by the pivot. Repeated rows and columns now cancel in the regression matrix with a `1e10f` scale. Release returns identity. Debug runs the additional `assert-inverse-repeated` probe. [Operations](inc/gmv/gmv_ops.h) · [Assertion probe](tests/test_gmv_assert.cc)
 - **Interpolation and camera**. `lerp` preserves both endpoints and uses a weighted blend when the difference overflows. `look_at` halves the endpoints before retrying an overflowing separation and computes the view offset in double precision. The tests cover opposite maximum finite floats. [Transforms](inc/gmv/gmv_transform.h)
 - **Projection**. A nonzero coefficient that rounds to zero now triggers the invalid projection guard. Infinite Reverse-Z retains its intentional zero depth coefficient. [Edge cases](SPEC_EDGE_CASES.md) · [Regression tests](tests/test_gmv_edges.cc)
 
-## Local results
+## Cross-platform review
 
-After hardening, MSVC x64 C++17 passed CTest in `scalar`, `windows-msvc`, `sse42`, `avx2`, `avx512`, `debug` and `sanitize`. AVX-512 passed 35,308 assertions in 21 test cases. Debug passed all five CTest entries, including three isolated assertion probes. The standalone scalar consumer compiled without xsimd. The staged distribution headers matched the source files.
+A second review covered every header, the build files and the tests. It found and fixed the following.
 
-The separate scalar ASan run also passed. Reproduce it with the following commands.
+- **Inverse**. Elimination still inverted some singular matrices. In a run over 1,737,941 of them it returned a result for 199,319. The function now divides the adjugate by the determinant and compares the determinant with its own rounding error. None of these matrices passes now, and the call takes 40% of the earlier time. [Operations](inc/gmv/gmv_ops.h)
+- **Distance**. SIMD lanes used fused multiply-add and the scalar remainder did not. About 11% of random inputs gave a result that depended on the array position. [Batch kernels](inc/gmv/gmv_batch.h)
+- **Normalization**. Vectors with an overflowing squared length were divided by their largest component, which could round differently from the same direction at a normal length. The scale is now an exact power of two.
+- **Compiler options**. The headers reject fast-math options and turn off contraction for Visual Studio 2019. They compile after `<windows.h>` without `NOMINMAX`. [Backend](inc/gmv/detail/backend.h)
+- **WebAssembly**. A build without `-msimd128` did not compile, and the horizontal sum had the grouping problem of SSE2. The new `wasm` preset tests the SIMD backend.
+- **CMake**. Versions 3.25.0 and 3.25.1 could not configure the project. A second generator in the same checkout failed. The targets `dist`, `build-deps`, `clean-deps` and `benchmark` clashed with those of a parent project.
+- **xsimd project**. The build ran the CMake project of xsimd. It needs a C compiler, and the one that CMake picks does not work next to clang-cl. It also built its own tests if a parent project had set the common option `BUILD_TESTS`. The build now takes only the headers.
+- **SSE4.2 on Windows**. clang-cl ignored the compiler option. MSVC accepted it but defines no macro for it, so xsimd selected SSE2. The preset now defines `__SSE4_2__`. The tests compare the selected backend with the preset, no longer only the number of lanes.
+- **iOS**. The presets use Ninja like all others, so one checkout can build every preset.
+- **Specification**. The formulas use the notation that GitHub renders correctly. The earlier notation lost backslashes and underscores there. Section 2 covers every public function, and a script compared the formulas with the code.
 
-```sh
-cmake --preset sanitize -B builds/scalar-asan -DGMV_ISA=scalar
-cmake --build builds/scalar-asan
-ctest --test-dir builds/scalar-asan --output-on-failure
-```
+Three new test cases fail on the earlier headers: the scale of a normalized vector, singular matrices of mixed scale, and equal bits in lanes and remainder.
 
-### Benchmark measurements
+## Results
 
-See [BENCHMARKS.md](BENCHMARKS.md) for the original x86 comparison and the AVX-512 follow-up. The current AVX-512 culling loop chains comparisons in mask registers and detects an exact +Z/−Z depth pair independently of the side planes. The benchmark includes six fully oblique planes to exercise the unrestricted path.
+The current code passed all 27 test cases and the benchmark checks on these targets.
+
+| Target | Compiler | Run on |
+| --- | --- | --- |
+| x86-64 with SSE2, SSE4.2, AVX2, AVX-512 and scalar code | GCC 9, 10, 13 and 14, Clang 10, 14, 18 and 20 | Linux |
+| x86-64 with SSE2, SSE4.2, AVX2, AVX-512 and scalar code | MSVC 19.50 | Windows |
+| x86-64 with SSE2, SSE4.2 and AVX2 | MSVC 19.44 | Windows |
+| x86-64 with SSE4.2 and AVX2 | clang-cl 18 | Windows |
+| x86-32 with SSE2 | Clang | Linux |
+| x86-32 with SSE2 and scalar code | MSVC 19.50 | Windows |
+| arm64 NEON | GCC 13 and Clang | QEMU |
+| SVE with 128, 256 and 512 bits, Armv7 NEON | GCC 13 | QEMU |
+| RISC-V, ppc64le and big-endian s390x | GCC 13 | QEMU |
+| WebAssembly SIMD | Emscripten 7.0.5 | Node.js |
+
+The Debug and sanitizer builds passed on Linux and Windows, and the flush-to-zero build passed on Linux. No Windows build gave a warning. With MSVC 19.50, every header also compiles on its own in C++17, C++20 and the latest mode, with and without exceptions and RTTI. CMake 3.25.0, 3.28, 3.31 and 4.5.2 configured the project.
+
+The clang-cl builds needed the definition `_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`, because the installed standard library asks for Clang 19. Microsoft does not support that combination. CI uses a newer Clang and no override.
+
+**Not yet run with the current code**: macOS, iOS, Android, Windows on Arm and any Arm hardware. The workflow has not run on GitHub yet. Its first run covers macOS, the iOS simulator and arm64 on Linux and Windows. It compiles the Android and iOS device programs, and running those two needs a device. MSVC should select the scalar backend on Arm, because xsimd looks for the macro `__ARM_NEON`.
+
+See [BENCHMARKS.md](BENCHMARKS.md) for the measurements.
+
+## Open decisions
+
+- **Small scales**. `inverse` returns the identity for a uniform scale below about `1e-4`, because the specification fixes the determinant cutoff at `1e-12`. The comparison with the rounding error detects singular matrices without that cutoff. Removing it would accept such scales and change the contract.
+- **Missing operations**. The library has no quaternion product, no rotation of a vector by a quaternion, few vec3 operators and no extraction of frustum planes from a matrix. Callers have to write their own. There is also no CMake package file, so `find_package(gmv)` does not work.
 
 ## Cross-platform test commands
 
-These runs are pending. Use a shell at the repository root on each target host. Install CMake 3.25 or later, Ninja for the Ninja presets and a C++17 compiler. The first configure fetches the pinned dependencies unless you supply local sources. Run each block in order and stop on a failed command. Use separate build directories for different toolchains.
+CI runs most of these commands. Use them to reproduce a failure or to test other hardware. Use a shell at the repository root on each target host. Install CMake 3.25 or later, Ninja and a C++17 compiler. The first configure fetches the pinned dependencies unless you supply local sources. Run each block in order and stop on a failed command. Use separate build directories for different toolchains.
 
 CTest runs the oracle suite and the benchmark. Use `-V` to see the backend, lane count and timings. Expect two passing entries in Release and five in native Debug. Record the compiler, backend, lane count and results. Check mixed visibility masks, offset buffers, tangent spheres and partial blocks on NEON and SVE. [Presets](CMakePresets.json) · [Test registration](CMakeLists.txt)
+
+### Windows with MSVC
+
+Use an x64 developer shell. Repeat the block with `scalar`, `sse42`, `avx2`, `avx512`, `debug` and `sanitize` in place of `windows-msvc`. Add `-DCMAKE_CXX_COMPILER=cl` to the first command of each if MinGW is on the `PATH`.
+
+```sh
+cmake --preset windows-msvc
+cmake --build --preset windows-msvc
+ctest --preset windows-msvc -V
+```
 
 ### Linux with GCC
 
@@ -132,7 +174,7 @@ ctest --test-dir builds/android-scalar --no-tests=error -V
 
 ### iOS simulator
 
-Use Xcode on Apple silicon with one booted arm64 iOS simulator running iOS 15 or later. CTest uses `xcrun simctl spawn booted` for both executables. The Xcode generator requires the Release configuration when running CTest by directory.
+Use Xcode and Ninja on Apple silicon with one booted arm64 iOS simulator running iOS 15 or later. CTest uses `xcrun simctl spawn booted` for both executables.
 
 ```sh
 xcrun simctl list devices booted
@@ -142,8 +184,8 @@ cmake --build --preset ios-simulator
 ctest --preset ios-simulator -V
 
 cmake --preset ios-simulator -B builds/ios-simulator-scalar -DGMV_ISA=scalar -DGMV_TESTS=ON
-cmake --build builds/ios-simulator-scalar --config Release
-ctest --test-dir builds/ios-simulator-scalar -C Release --no-tests=error -V
+cmake --build builds/ios-simulator-scalar
+ctest --test-dir builds/ios-simulator-scalar --no-tests=error -V
 ```
 
 ### Physical iOS device
@@ -154,7 +196,7 @@ The `ios-arm64` preset builds unsigned arm64 test and benchmark executables for 
 cmake --preset ios-arm64 -DGMV_TESTS=ON
 cmake --build --preset ios-arm64 --target gmv_tests gmv_bench
 cmake --preset ios-arm64 -B builds/ios-device-scalar -DGMV_ISA=scalar -DGMV_TESTS=ON
-cmake --build builds/ios-device-scalar --config Release --target gmv_tests gmv_bench
+cmake --build builds/ios-device-scalar --target gmv_tests gmv_bench
 ```
 
 For a local signed XCTest host, set `GMV_IOS_PROJECT` to its `.xcodeproj` path, `GMV_IOS_SCHEME` to the scheme that runs the oracle and benchmark, and `GMV_IOS_UDID` to the target device identifier. The host must integrate the gmv tests and benchmark and report their failures. Run the command for each configured backend. The device build alone verifies compilation. [Xcode command-line testing](https://developer.apple.com/library/archive/technotes/tn2339/_index.html)
@@ -164,6 +206,31 @@ xcodebuild -project "$GMV_IOS_PROJECT" -scheme "$GMV_IOS_SCHEME" -showdestinatio
 xcodebuild test -project "$GMV_IOS_PROJECT" -scheme "$GMV_IOS_SCHEME" \
   -configuration Release -destination "platform=iOS,id=$GMV_IOS_UDID"
 ```
+
+### WebAssembly
+
+Install [Emscripten](https://emscripten.org/docs/getting_started/downloads.html) with emsdk and set `EMSDK` to its folder. CTest runs both programs in Node.js. Expect four lanes.
+
+```sh
+cmake --preset wasm -DGMV_TESTS=ON
+cmake --build --preset wasm
+ctest --preset wasm -V
+```
+
+### Other CPUs under QEMU
+
+The example tests big-endian s390x on Ubuntu. The `emulated` job in the [workflow](.github/workflows/ci.yml) lists the compiler and QEMU arguments for SVE, Armv7 and RISC-V.
+
+```sh
+sudo apt-get install g++-s390x-linux-gnu qemu-user
+cmake --preset release -B builds/s390x -DCMAKE_SYSTEM_NAME=Linux \
+  -DCMAKE_CXX_COMPILER=s390x-linux-gnu-g++ \
+  "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-s390x;-L;/usr/s390x-linux-gnu"
+cmake --build builds/s390x
+ctest --test-dir builds/s390x --no-tests=error -V
+```
+
+### VS Code
 
 Interactive VS Code task checks also remain open. Select the matching configure, build and test presets before running the shared tasks. [VS Code tasks](.vscode/tasks.json)
 

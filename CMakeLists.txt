@@ -4,10 +4,13 @@ project(gmv VERSION 1.0.0 LANGUAGES CXX)
 include(FetchContent)
 option(GMV_TESTS "Build the RC verification suite" ${PROJECT_IS_TOP_LEVEL})
 option(GMV_SANITIZE "Enable ASan and, where supported, UBSan" OFF)
-set(GMV_ISA "baseline" CACHE STRING "Target ISA: baseline, scalar, sse42, avx2, avx512, arm64, sve")
-set_property(CACHE GMV_ISA PROPERTY STRINGS baseline scalar sse42 avx2 avx512 arm64 sve)
+set(GMV_ISA "baseline" CACHE STRING "Target ISA: baseline, scalar, sse42, avx2, avx512, arm64, sve, wasm")
+set_property(CACHE GMV_ISA PROPERTY STRINGS baseline scalar sse42 avx2 avx512 arm64 sve wasm)
 
 set(FETCHCONTENT_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third-party")
+# Presets share the fetched sources. A download step only works with the
+# generator that created it, so each generator gets its own.
+string(MAKE_C_IDENTIFIER "${CMAKE_GENERATOR}" generator)
 add_library(gmv INTERFACE)
 add_library(gmv::gmv ALIAS gmv)
 target_compile_features(gmv INTERFACE cxx_std_17)
@@ -18,67 +21,90 @@ else()
     FetchContent_Declare(xsimd
         URL https://codeload.github.com/xtensor-stack/xsimd/tar.gz/refs/tags/14.0.0
         URL_HASH SHA256=17de0236954955c10c09d6938d4c5f3a3b92d31be5dadd1d5d09fc1b15490dce
-        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/xsimd"
-        SYSTEM)
+        SUBBUILD_DIR "${FETCHCONTENT_BASE_DIR}/xsimd-subbuild-${generator}"
+        # Only fetch the headers. The CMake project of xsimd needs a C compiler,
+        # reads BUILD_TESTS from the cache and installs more files.
+        SOURCE_SUBDIR include)
     FetchContent_MakeAvailable(xsimd)
-    target_link_libraries(gmv INTERFACE xsimd)
+    target_include_directories(gmv SYSTEM INTERFACE "${xsimd_SOURCE_DIR}/include")
     install(DIRECTORY "${xsimd_SOURCE_DIR}/include/xsimd" DESTINATION include COMPONENT gmv)
     install(FILES "${xsimd_SOURCE_DIR}/LICENSE" DESTINATION share/licenses/xsimd COMPONENT gmv)
 endif()
 
 install(DIRECTORY inc/gmv DESTINATION include COMPONENT gmv)
 install(FILES LICENSE DESTINATION share/licenses/gmv COMPONENT gmv)
-add_custom_target(dist
-    COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_CURRENT_BINARY_DIR}"
-            --prefix "${CMAKE_CURRENT_SOURCE_DIR}/dist" --component gmv
-    VERBATIM)
 
-if(NOT MSVC)
-    # Plane classification must round in the same order across lanes and tails.
-    target_compile_options(gmv INTERFACE -ffp-contract=off)
+set(clang_cl OFF)
+if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    set(clang_cl ON)
 endif()
 
-if(GMV_ISA STREQUAL "sse42" AND MSVC)
+set(flags)
+if(clang_cl)
+    list(APPEND flags /clang:-ffp-contract=off)
+elseif(NOT MSVC)
+    # Plane classification must round in the same order across lanes and tails.
+    list(APPEND flags -ffp-contract=off)
+endif()
+
+if(GMV_ISA STREQUAL "sse42" AND MSVC AND NOT clang_cl)
     if(MSVC_VERSION LESS 1944)
         message(FATAL_ERROR "The SSE4.2 profile requires a recent MSVC with /arch:SSE4.2")
     endif()
-    target_compile_options(gmv INTERFACE /arch:SSE4.2)
+    # MSVC defines no macro for SSE4.2, and xsimd tests the one of GCC and Clang.
+    list(APPEND flags /arch:SSE4.2 /D__SSE4_2__)
 elseif(GMV_ISA STREQUAL "sse42")
-    target_compile_options(gmv INTERFACE -msse4.2)
-elseif(GMV_ISA MATCHES "^avx(2|512)$")
-    if(MSVC)
-        string(TOUPPER "${GMV_ISA}" arch)
-        target_compile_options(gmv INTERFACE "/arch:${arch}")
-    elseif(GMV_ISA STREQUAL "avx2")
-        target_compile_options(gmv INTERFACE -mavx2 -mfma)
-    else()
-        target_compile_options(gmv INTERFACE -march=skylake-avx512)
+    list(APPEND flags -msse4.2)
+elseif(GMV_ISA MATCHES "^avx(2|512)$" AND MSVC)
+    string(TOUPPER "${GMV_ISA}" arch)
+    list(APPEND flags "/arch:${arch}")
+elseif(GMV_ISA STREQUAL "avx2")
+    list(APPEND flags -mavx2 -mfma)
+elseif(GMV_ISA STREQUAL "avx512")
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 10)
+        message(FATAL_ERROR "The AVX-512 profile requires GCC 10 or later")
     endif()
+    list(APPEND flags -march=skylake-avx512)
 elseif(GMV_ISA STREQUAL "arm64" AND NOT MSVC)
-    target_compile_options(gmv INTERFACE -march=armv8-a)
+    list(APPEND flags -march=armv8-a)
 elseif(GMV_ISA STREQUAL "sve" AND NOT MSVC)
-    target_compile_options(gmv INTERFACE -march=armv8-a+sve -msve-vector-bits=256)
+    list(APPEND flags -march=armv8-a+sve -msve-vector-bits=256)
+elseif(GMV_ISA STREQUAL "wasm" AND EMSCRIPTEN)
+    list(APPEND flags -msimd128)
 elseif(NOT GMV_ISA MATCHES "^(baseline|scalar)$")
     message(FATAL_ERROR "Unsupported GMV_ISA for this compiler: ${GMV_ISA}")
 endif()
+# Only C++ sources take these flags. A consumer may also contain NASM or Swift.
+target_compile_options(gmv INTERFACE "$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${flags}>")
 
-add_custom_target(build-deps)
-add_custom_target(clean-deps
-    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/clean-deps.cmake"
-    VERBATIM)
+if(PROJECT_IS_TOP_LEVEL)
+    add_custom_target(dist
+        COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_CURRENT_BINARY_DIR}"
+                --prefix "${CMAKE_CURRENT_SOURCE_DIR}/dist" --component gmv
+        VERBATIM)
+    add_custom_target(build-deps)
+    add_custom_target(clean-deps
+        COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/clean-deps.cmake"
+        VERBATIM)
+endif()
 if(GMV_TESTS)
     enable_testing()
     FetchContent_Declare(Catch2
         URL https://codeload.github.com/catchorg/Catch2/tar.gz/refs/tags/v3.8.1
         URL_HASH SHA256=18b3f70ac80fccc340d8c6ff0f339b2ae64944782f8d2fca2bd705cf47cadb79
-        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/catch2"
-        SYSTEM)
+        SUBBUILD_DIR "${FETCHCONTENT_BASE_DIR}/catch2-subbuild-${generator}"
+        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/catch2")
     FetchContent_Declare(glm
         URL https://codeload.github.com/g-truc/glm/tar.gz/refs/tags/1.0.1
         URL_HASH SHA256=9f3174561fd26904b23f0db5e560971cbf9b3cbda0b280f04d5c379d03bf234c
+        SUBBUILD_DIR "${FETCHCONTENT_BASE_DIR}/glm-subbuild-${generator}"
         SOURCE_SUBDIR glm/detail)
     FetchContent_MakeAvailable(Catch2 glm)
-    add_dependencies(build-deps Catch2WithMain)
+    # FetchContent_Declare(SYSTEM) fails before CMake 3.25.2. The property works.
+    set_target_properties(Catch2 Catch2WithMain PROPERTIES SYSTEM ON)
+    if(TARGET build-deps)
+        add_dependencies(build-deps Catch2WithMain)
+    endif()
 
     add_executable(gmv_tests tests/test_gmv_oracle.cc tests/test_gmv_edges.cc tests/test_gmv_glm.cc)
     target_include_directories(gmv_tests SYSTEM PRIVATE "${glm_SOURCE_DIR}")
@@ -89,30 +115,48 @@ if(GMV_TESTS)
     else()
         target_compile_options(gmv_tests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
+    # An explicit profile must not fall back to another backend unnoticed.
+    set(backend_sse42 sse4.2)
+    set(backend_avx2 fma3+avx2)
+    set(backend_avx512 avx512bw)
+    set(backend_arm64 arm64+neon)
+    set(backend_sve arm64+sve)
+    set(backend_wasm wasm)
+    if(DEFINED backend_${GMV_ISA})
+        target_compile_definitions(gmv_tests PRIVATE "GMV_EXPECTED_BACKEND=\"${backend_${GMV_ISA}}\"")
+    endif()
     add_executable(gmv_bench tools/benchmark.cc)
     target_link_libraries(gmv_bench PRIVATE gmv::gmv)
-    if(ANDROID)
+    if(EMSCRIPTEN)
+        # The benchmark arrays need more than the default fixed heap.
+        target_link_options(gmv_bench PRIVATE -sALLOW_MEMORY_GROWTH)
+    endif()
+    if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+        add_test(NAME oracle COMMAND gmv_tests)
+        add_test(NAME batch COMMAND gmv_bench)
+    elseif(ANDROID)
         foreach(target IN ITEMS gmv_tests gmv_bench)
             add_test(NAME ${target} COMMAND "${CMAKE_COMMAND}" "-Dprogram=$<TARGET_FILE:${target}>"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/run-android.cmake")
         endforeach()
-    elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMAKE_OSX_SYSROOT MATCHES "iphonesimulator")
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS" AND CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
         foreach(target IN ITEMS gmv_tests gmv_bench)
             add_test(NAME ${target} COMMAND xcrun simctl spawn booted "$<TARGET_FILE:${target}>")
         endforeach()
-    elseif(NOT CMAKE_CROSSCOMPILING)
-        add_test(NAME oracle COMMAND gmv_tests)
-        add_test(NAME batch COMMAND gmv_bench)
-        add_custom_target(benchmark COMMAND gmv_bench DEPENDS gmv_bench VERBATIM)
     endif()
-    if(NOT CMAKE_CROSSCOMPILING AND CMAKE_BUILD_TYPE STREQUAL "Debug")
-        add_executable(gmv_assert tests/test_gmv_assert.cc)
-        target_link_libraries(gmv_assert PRIVATE gmv::gmv)
-        foreach(operation IN ITEMS projection inverse inverse-repeated)
-            add_test(NAME "assert-${operation}" COMMAND "${CMAKE_COMMAND}"
-                "-Dprobe=$<TARGET_FILE:gmv_assert>" "-Doperation=${operation}"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_assert.cmake")
-        endforeach()
+    if(NOT CMAKE_CROSSCOMPILING)
+        if(PROJECT_IS_TOP_LEVEL)
+            add_custom_target(benchmark COMMAND gmv_bench DEPENDS gmv_bench VERBATIM)
+        endif()
+        if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+            add_executable(gmv_assert tests/test_gmv_assert.cc)
+            target_link_libraries(gmv_assert PRIVATE gmv::gmv)
+            foreach(operation IN ITEMS projection inverse inverse-repeated)
+                add_test(NAME "assert-${operation}" COMMAND "${CMAKE_COMMAND}"
+                    "-Dprobe=$<TARGET_FILE:gmv_assert>" "-Doperation=${operation}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_assert.cmake")
+            endforeach()
+        endif()
     endif()
     if(GMV_SANITIZE)
         if(MSVC)

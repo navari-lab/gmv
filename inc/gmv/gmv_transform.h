@@ -11,6 +11,7 @@
 
 #include <cassert>
 #include <cmath>
+#include <limits>
 
 #include "gmv_ops.h"
 
@@ -145,10 +146,11 @@ namespace gmv {
     const vec3 u = cross(s, f);
 
     const auto project = [&eye](const vec3& axis) {
-        return double(axis.x) * eye.x + double(axis.y) * eye.y + double(axis.z) * eye.z;
+        return double(axis.x) * double(eye.x) + double(axis.y) * double(eye.y) +
+               double(axis.z) * double(eye.z);
     };
     const double x = -project(s), y = -project(u), z = project(f);
-    const double limit = (std::numeric_limits<float>::max)();
+    const double limit = double((std::numeric_limits<float>::max)());
     if (std::fabs(x) > limit || std::fabs(y) > limit || std::fabs(z) > limit) {
         return mat4::identity();
     }
@@ -172,7 +174,7 @@ namespace detail {
 }
 
 [[nodiscard]] inline bool fits_float(double v) noexcept {
-    return std::fabs(v) <= (std::numeric_limits<float>::max)() &&
+    return std::fabs(v) <= double((std::numeric_limits<float>::max)()) &&
            (v == 0.0 || static_cast<float>(v) != 0.0f);
 }
 
@@ -183,11 +185,12 @@ namespace detail {
         return invalid_projection();
     }
 
-    const double y = 1.0 / std::tan(0.5 * fov);
-    const double x = y / aspect;
-    const double range = static_cast<double>(z_far) - z_near;
-    const double z = infinite ? 0.0 : (reverse ? z_near : -z_far) / range;
-    const double offset = infinite ? z_near : (reverse ? 1.0 : -1.0) * z_near * z_far / range;
+    const double n = double(z_near);
+    const double f = double(z_far);
+    const double y = 1.0 / std::tan(0.5 * double(fov));
+    const double x = y / double(aspect);
+    const double z = infinite ? 0.0 : (reverse ? n : -f) / (f - n);
+    const double offset = infinite ? n : (reverse ? 1.0 : -1.0) * n * f / (f - n);
     if (!fits_float(x) || !fits_float(y) || !fits_float(z) || !fits_float(offset)) {
         return invalid_projection();
     }
@@ -199,11 +202,11 @@ namespace detail {
     );
 }
 
-[[nodiscard]] inline mat4 ortho(double left, double right, double bottom, double top,
-                                double z_near, double z_far, bool reverse) noexcept {
-    const double width = right - left;
-    const double height = top - bottom;
-    const double depth = z_far - z_near;
+[[nodiscard]] inline mat4 ortho(float left, float right, float bottom, float top,
+                                float z_near, float z_far, bool reverse) noexcept {
+    const double width = double(right) - double(left);
+    const double height = double(top) - double(bottom);
+    const double depth = double(z_far) - double(z_near);
     if (width == 0.0 || height == 0.0 || depth <= 0.0 ||
         !std::isfinite(width) || !std::isfinite(height) || !std::isfinite(depth)) {
         return invalid_projection();
@@ -211,9 +214,9 @@ namespace detail {
     const double x = 2.0 / width;
     const double y = 2.0 / height;
     const double z = (reverse ? 1.0 : -1.0) / depth;
-    const double tx = -(right + left) / width;
-    const double ty = -(top + bottom) / height;
-    const double tz = (reverse ? z_far : -z_near) / depth;
+    const double tx = -(double(right) + double(left)) / width;
+    const double ty = -(double(top) + double(bottom)) / height;
+    const double tz = double(reverse ? z_far : -z_near) / depth;
     if (!fits_float(x) || !fits_float(y) || !fits_float(z) ||
         !fits_float(tx) || !fits_float(ty) || !fits_float(tz)) {
         return invalid_projection();

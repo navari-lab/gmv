@@ -2,10 +2,32 @@
 
 #include <cstddef>
 
+// Fast-math lets the compiler assume that NaN and infinity never occur. It then
+// removes the guards that normalization, projections and culling depend on.
+#if defined(__FAST_MATH__) || defined(_M_FP_FAST) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
+#error "gmv requires precise floating point. Remove -ffast-math, -ffinite-math-only or /fp:fast."
+#endif
+
+// Visual Studio 2019 may fuse a multiply and an add under /fp:precise. Later
+// versions do not. GCC and Clang need -ffp-contract=off.
+#if defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__)
+#pragma fp_contract(off)
+#endif
+
 #if !defined(GMV_FORCE_SCALAR) && __has_include(<xsimd/xsimd.hpp>) && __has_include(<xsimd/config/xsimd_config.hpp>)
 #include <xsimd/config/xsimd_config.hpp>
-#if XSIMD_VERSION_MAJOR >= 14 && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON || XSIMD_WITH_NEON64 || XSIMD_WITH_WASM)
+// xsimd reports WebAssembly support even when the compiler has SIMD turned off.
+#if XSIMD_VERSION_MAJOR >= 14 && (XSIMD_WITH_SSE2 || XSIMD_WITH_NEON || XSIMD_WITH_NEON64 || \
+                                  (XSIMD_WITH_WASM && defined(__wasm_simd128__)))
+// <windows.h> defines min and max as macros unless NOMINMAX is set, and xsimd
+// needs both names.
+#pragma push_macro("min")
+#pragma push_macro("max")
+#undef min
+#undef max
 #include <xsimd/xsimd.hpp>
+#pragma pop_macro("max")
+#pragma pop_macro("min")
 #define GMV_DETAIL_SIMD 1
 #endif
 #endif
@@ -23,12 +45,18 @@ using f32x4 = xsimd::make_sized_batch_t<float, 4>;
 
 namespace detail {
 using xsimd::fma;
+// xsimd groups XZ and YW in its SSE2 and WebAssembly horizontal sums. Match the
+// scalar, SSE3 and NEON grouping, (X + Y) + (Z + W), so a one-ULP difference
+// cannot change a normalization decision.
 #if XSIMD_WITH_SSE2 && !XSIMD_WITH_SSE3
-// SSE2's horizontal sum groups XZ and YW. Match the scalar and SSE3
-// grouping so a one-ULP difference cannot change a normalization decision.
 [[nodiscard]] inline float reduce_add(const f32x4& a) noexcept {
     const __m128 pairs = _mm_add_ps(a, _mm_shuffle_ps(a, a, _MM_SHUFFLE(2, 3, 0, 1)));
     return _mm_cvtss_f32(_mm_add_ss(pairs, _mm_movehl_ps(pairs, pairs)));
+}
+#elif XSIMD_WITH_WASM
+[[nodiscard]] inline float reduce_add(const f32x4& a) noexcept {
+    const v128_t pairs = wasm_f32x4_add(a, wasm_i32x4_shuffle(a, a, 1, 0, 3, 2));
+    return wasm_f32x4_extract_lane(pairs, 0) + wasm_f32x4_extract_lane(pairs, 2);
 }
 #else
 using xsimd::reduce_add;

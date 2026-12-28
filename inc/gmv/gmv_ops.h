@@ -6,13 +6,15 @@
 // - normalize(v): returns zero vector if length_sq <= 1e-12f (no NaN/Inf).
 // - slerp(a, b, t): negates b if dot < 0 (shortest arc); falls back to nlerp
 //   when abs(dot) > 0.9995f to prevent sin(theta) -> 0 division blowup.
-// - inverse(m): returns mat4::identity() if abs(det) <= 1e-12f.
+// - inverse(m): returns mat4::identity() if abs(det) <= 1e-12f or if det cannot
+//   be told apart from zero in double precision.
 
 #pragma once
 
-#include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <cstddef>
+#include <limits>
 
 #include "gmv_types.h"
 
@@ -20,22 +22,16 @@ namespace gmv {
 
 namespace detail {
 
-// Scale the overflow path before squaring. Keep the normal path four-wide.
+// The squared length overflows only if a component reaches 2^63. One exact
+// power-of-two scale then brings every finite input back into range. NaN and
+// infinity stay nonfinite and select the fallback.
 [[nodiscard]] inline f32x4 normalized(f32x4 v, const f32x4& fallback) noexcept {
     float len_sq = detail::reduce_add(v * v);
     if (!std::isfinite(len_sq)) {
-        float largest = 0.0f;
-        for (std::size_t i = 0; i < f32x4::size; ++i) {
-            const float lane = v.get(i);
-            if (!std::isfinite(lane)) {
-                return fallback;
-            }
-            largest = (std::max)(largest, std::fabs(lane));
-        }
-        v = v / f32x4(largest);
+        v = v * f32x4(0x1p-66f);
         len_sq = detail::reduce_add(v * v);
     }
-    if (len_sq <= kEpsilonSq) {
+    if (len_sq <= kEpsilonSq || !std::isfinite(len_sq)) {
         return fallback;
     }
     return v * f32x4(1.0f / std::sqrt(len_sq));
@@ -173,70 +169,71 @@ namespace detail {
     );
 }
 
-// Partial pivoting in double avoids overflow in float cofactors and preserves
-// the determinant threshold for matrices with very different axis scales.
+// Adjugate over determinant, in double. The product of two floats is exact in
+// double, so each 2x2 minor carries one rounding and the determinant at most
+// eight, measured against the summed magnitudes of its six terms. That bound
+// scales with the matrix. It catches every exactly singular input and leaves
+// matrices with very different axis scales alone.
 [[nodiscard]] inline mat4 inverse(const mat4& m) noexcept {
-    double rows[4][8]{};
-    for (int r = 0; r < 4; ++r) {
-        for (int c = 0; c < 4; ++c) {
-            rows[r][c] = m[c][r];
-            if (!std::isfinite(rows[r][c])) {
+    double a[4][4];
+    for (std::size_t c = 0; c < 4; ++c) {
+        for (std::size_t r = 0; r < 4; ++r) {
+            a[c][r] = static_cast<double>(m[c][r]);
+            if (!std::isfinite(a[c][r])) {
                 assert(false && "gmv::inverse requires finite entries");
                 return mat4::identity();
             }
         }
-        rows[r][r + 4] = 1.0;
     }
 
-    double det = 1.0;
-    for (int c = 0; c < 4; ++c) {
-        int pivot = c;
-        for (int r = c + 1; r < 4; ++r) {
-            if (std::fabs(rows[r][c]) > std::fabs(rows[pivot][c])) {
-                pivot = r;
-            }
-        }
-        if (rows[pivot][c] == 0.0) {
-            assert(false && "gmv::inverse requires a nonsingular matrix");
-            return mat4::identity();
-        }
-        if (pivot != c) {
-            std::swap(rows[pivot], rows[c]);
-            det = -det;
-        }
-        const double diagonal = rows[c][c];
-        det *= diagonal;
-        // Cross-multiply before dividing the remaining coefficients. This
-        // preserves cancellation for duplicate rows and columns when the
-        // elimination factor would round before multiplication.
-        for (int r = 0; r < 4; ++r) {
-            if (r == c || rows[r][c] == 0.0) {
-                continue;
-            }
-            const double entry = rows[r][c];
-            const double factor = entry / diagonal;
-            rows[r][c] = 0.0;
-            for (int j = c + 1; j < 4; ++j) {
-                rows[r][j] = (rows[r][j] * diagonal - entry * rows[c][j]) / diagonal;
-            }
-            for (int j = 4; j < 8; ++j) {
-                rows[r][j] -= factor * rows[c][j];
-            }
-        }
-        for (int j = c; j < 8; ++j) {
-            rows[c][j] /= diagonal;
-        }
+    // Minors of columns 0-1 (s) and 2-3 (t) for row pairs 01, 02, 03, 12, 13, 23.
+    const auto det2 = [&a](std::size_t c, std::size_t i, std::size_t j) {
+        return a[c][i] * a[c + 1][j] - a[c + 1][i] * a[c][j];
+    };
+    const double s[6] = {det2(0, 0, 1), det2(0, 0, 2), det2(0, 0, 3),
+                         det2(0, 1, 2), det2(0, 1, 3), det2(0, 2, 3)};
+    const double t[6] = {det2(2, 0, 1), det2(2, 0, 2), det2(2, 0, 3),
+                         det2(2, 1, 2), det2(2, 1, 3), det2(2, 2, 3)};
+
+    const double terms[6] = {s[0] * t[5], -s[1] * t[4], s[2] * t[3],
+                             s[3] * t[2], -s[4] * t[1], s[5] * t[0]};
+    double det = 0.0;
+    double magnitude = 0.0;
+    for (const double term : terms) {
+        det += term;
+        magnitude += std::fabs(term);
     }
-    if (std::fabs(det) <= kEpsilonSq) {
-        assert(false && "gmv::inverse determinant below threshold");
+    if (std::fabs(det) <= static_cast<double>(kEpsilonSq) ||
+        std::fabs(det) <= 8.0 * std::numeric_limits<double>::epsilon() * magnitude) {
+        assert(false && "gmv::inverse requires a nonsingular matrix");
         return mat4::identity();
     }
 
+    const double adjugate[4][4] = {
+        { a[1][1] * t[5] - a[1][2] * t[4] + a[1][3] * t[3],
+         -a[0][1] * t[5] + a[0][2] * t[4] - a[0][3] * t[3],
+          a[3][1] * s[5] - a[3][2] * s[4] + a[3][3] * s[3],
+         -a[2][1] * s[5] + a[2][2] * s[4] - a[2][3] * s[3]},
+        {-a[1][0] * t[5] + a[1][2] * t[2] - a[1][3] * t[1],
+          a[0][0] * t[5] - a[0][2] * t[2] + a[0][3] * t[1],
+         -a[3][0] * s[5] + a[3][2] * s[2] - a[3][3] * s[1],
+          a[2][0] * s[5] - a[2][2] * s[2] + a[2][3] * s[1]},
+        { a[1][0] * t[4] - a[1][1] * t[2] + a[1][3] * t[0],
+         -a[0][0] * t[4] + a[0][1] * t[2] - a[0][3] * t[0],
+          a[3][0] * s[4] - a[3][1] * s[2] + a[3][3] * s[0],
+         -a[2][0] * s[4] + a[2][1] * s[2] - a[2][3] * s[0]},
+        {-a[1][0] * t[3] + a[1][1] * t[1] - a[1][2] * t[0],
+          a[0][0] * t[3] - a[0][1] * t[1] + a[0][2] * t[0],
+         -a[3][0] * s[3] + a[3][1] * s[1] - a[3][2] * s[0],
+          a[2][0] * s[3] - a[2][1] * s[1] + a[2][2] * s[0]}};
+
     mat4 result;
-    for (int c = 0; c < 4; ++c) {
-        for (int r = 0; r < 4; ++r) {
-            const double entry = rows[r][c + 4];
-            if (!(std::fabs(entry) <= (std::numeric_limits<float>::max)())) {
+    for (std::size_t c = 0; c < 4; ++c) {
+        for (std::size_t r = 0; r < 4; ++r) {
+            // Adding zero drops the sign of a negative zero, so an affine input
+            // keeps an exact (0, 0, 0, 1) row.
+            const double entry = adjugate[c][r] / det + 0.0;
+            if (!(std::fabs(entry) <= static_cast<double>((std::numeric_limits<float>::max)()))) {
                 assert(false && "gmv::inverse result outside float range");
                 return mat4::identity();
             }

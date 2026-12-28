@@ -59,4 +59,22 @@ These earlier measurements capture the regression before the AVX-512 follow-up. 
 | avx2 | fma3+avx2 | 292.7 → 301.2 | 105.7 → 51.4 | 116.6 → 98.8 | 106.9 → 105.0 |
 | avx512 | avx512bw | 262.0 → 265.6 | 75.6 → 42.7 | 76.4 → 75.6 | 76.1 → 100.6 |
 
-The MSVC SSE4.2 profile sets the compiler flag. xsimd reported SSE2 for this build. At 257 entities the TRS medians improved across the four x86 profiles. Large AVX2 and AVX-512 TRS results were slightly slower. Distance medians for the aligned box case were 36–39 µs.
+The MSVC SSE4.2 profile sets the compiler flag. xsimd reported SSE2 for this build. The profile now runs the SSE4.2 code. Three runs of each profile on a laptop with other load showed no clear difference in speed between the two. At 257 entities the TRS medians improved across the four x86 profiles. Large AVX2 and AVX-512 TRS results were slightly slower. Distance medians for the aligned box case were 36–39 µs.
+
+## Inverse and distance follow-up
+
+The [cross-platform review](HANDOVER.md#cross-platform-review) replaced the algorithm of `inverse` and removed fused multiply-add from `distance_sq`.
+
+A single `inverse` call fell from **176.4 ns to 68.1 ns**. Its accuracy did not change. Against a 113-bit reference, the largest error is 6.0e-8 of the largest element in the same column. The comparison covers 1.4 million matrices, among them transforms with scales from 1e-3 to 1e3, view-projection products and rows scaled by 1e10.
+
+`distance_sq` now returns the same bits in a SIMD lane and in the scalar remainder. The table shows the median time of one call before and after the change. Lower is faster.
+
+| Entities | SSE2 | AVX2 | AVX-512 |
+| --- | ---: | ---: | ---: |
+| 256 | 83 → 83 ns | 42 → 50 ns | 40 → 32 ns |
+| 1,024 | 341 → 341 ns | 171 → 208 ns | 158 → 125 ns |
+| 100,003 | 58.0 → 56.5 µs | 58.4 → 57.4 µs | 58.2 → 59.8 µs |
+
+AVX2 pays about 20% for arrays that fit in the cache. The large array is limited by memory, so the instruction count makes no difference there.
+
+These runs compare the earlier and the current headers in the same program. They used GCC 13.3 with `-O3` on Linux and an Intel Xeon at 2.8 GHz in a virtual machine. Do not compare them with the MSVC results above.
