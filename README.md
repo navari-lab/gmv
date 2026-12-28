@@ -30,10 +30,10 @@ The SIMD column shows how a feature uses vector registers when a SIMD backend is
 | Projections | `perspective_zo`, `ortho_zo` | – | Vulkan uses the depth range [0, 1], OpenGL uses [−1, 1]. | The matrices fit Vulkan without a correction matrix or a macro. |
 | Reverse-Z | `perspective_rz`, `perspective_rz_inf`, `ortho_rz` | – | Standard depth loses precision far from the camera. | Much less z-fighting in large scenes with a floating-point depth buffer. |
 | **Many entities** | | | | |
-| Batch transforms | `batch::trs_update` | Full width | Building matrices one by one is slow for thousands of entities. | Up to 7.6× faster than scalar with AVX-512. |
-| Batch culling | `batch::frustum_cull_sphere` | Full width | Hidden objects should not cost draw calls. | 8× to 19× faster than scalar for a box with AVX-512, depending on the visibility. |
+| Batch transforms | `batch::trs_update` | Full width | Building matrices one by one is slow for thousands of entities. | Up to 6.9× faster than scalar with AVX-512. |
+| Batch culling | `batch::frustum_cull_sphere` | Full width | Hidden objects should not cost draw calls. | 8× to 20× faster than scalar for a box with AVX-512, depending on the visibility. |
 | Frustum planes | `batch::frustum_planes` | – | Culling needs the six planes of the camera. A wrong sign hides objects at one edge of the screen. | One call for every projection, also for Reverse-Z and an infinite far plane. |
-| Batch distances | `batch::distance_sq` | Full width | Level of detail, sorting and range checks need many distances. | One call covers a whole array. Up to 1.8× faster than scalar with AVX-512. |
+| Batch distances | `batch::distance_sq` | Full width | Level of detail, sorting and range checks need many distances. | One call covers a whole array. Up to 1.5× faster than scalar with AVX-512. |
 | Any array alignment | Separate float arrays, any count | Full width | Engine data is rarely aligned to 64 bytes. | You pass existing arrays without copying them. |
 | **Reliability** | | | | |
 | Reproducible results | Same bits on every platform for all batch kernels and most functions | – | Lockstep multiplayer and replays break if two machines differ in one bit. | You can build a simulation on the functions listed in [SPEC.md](SPEC.md#41-reproducible-results). |
@@ -101,10 +101,11 @@ Median time per call, and the speedup over the scalar mode. Lower times are fast
 
 | Kernel | Entities | Scalar | SSE2 | SSE4.2 | AVX2 | AVX-512 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| TRS update | 257 | 1,326 ns | 368 ns (3.6×) | 368 ns (3.6×) | 211 ns (6.3×) | 174 ns (7.6×) |
-| Culling, axis-aligned box | 100,003 | 472 µs | 81 µs (5.8×) | 81 µs (5.8×) | 46 µs (10.4×) | 35 µs (13.5×) |
-| Culling, general frustum | 100,003 | 569 µs | 193 µs (3.0×) | 184 µs (3.1×) | 90 µs (6.3×) | 51 µs (11.2×) |
-| `mat4 * mat4` | 1 | 81 ns | 13 ns (6.3×) | 14 ns (6.0×) | 12 ns (6.8×) | 16 ns (4.9×) |
+| TRS update | 257 | 1,184 ns | 347 ns (3.4×) | 340 ns (3.5×) | 211 ns (5.6×) | 171 ns (6.9×) |
+| Culling, axis-aligned box | 100,003 | 439 µs | 75 µs (5.9×) | 75 µs (5.9×) | 42 µs (10.5×) | 32 µs (13.8×) |
+| Culling, general frustum | 100,003 | 537 µs | 182 µs (3.0×) | 178 µs (3.0×) | 85 µs (6.3×) | 48 µs (11.3×) |
+| `mat4 * mat4` | 1 | 81 ns | 12 ns (6.7×) | 12 ns (6.7×) | 12 ns (6.9×) | 16 ns (5.1×) |
+| `rotate` | 1 | 30 ns | 3.1 ns (9.5×) | 3.1 ns (9.5×) | 3.1 ns (9.5×) | 3.1 ns (9.5×) |
 
 The numbers come from MSVC 19.50 on an Intel Core i7-1180G7 laptop. Fast math (`/fp:fast`) takes about the same time. Large TRS updates are limited by memory, so wider registers help most in arrays that fit in the cache. [BENCHMARKS.md](BENCHMARKS.md) has every mode with and without fast math, all kernels, single objects and the method.
 

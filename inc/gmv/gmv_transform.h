@@ -184,7 +184,7 @@ GMV_DETAIL_PRECISE_PUSH
                 assert(false && "gmv::to_quat requires finite entries");
                 return quat::identity();
             }
-            a[c][r] = entry;
+            a[c][r] = double(entry);
             sum += a[c][r] * a[c][r];
         }
         const double length = sum > 0.0 ? std::sqrt(sum) : 1.0;
