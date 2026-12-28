@@ -35,8 +35,17 @@ Use absolute errors up to `1e-5` for ordinary inputs and `1e-4` for inverse and 
 
 ## Backend parity
 
+The cutoff vector `(7.63774608e-7f, 2.55069039e-7f, 5.92948652e-7f)` has squared length `1e-12f` when evaluated in XYZ order. The four-lane reduction groups XY and ZW. Test this vector with a zero fourth component on scalar, SSE2 and wider backends. Vector normalization returns zero and quaternion normalization returns identity.
+
 Run the same suite with `scalar` and each available ISA preset. Compare all four-lane component layouts, transformation results and fallback outcomes. The scalar build reports one batch lane. The SIMD build processes a scalar remainder for incomplete vectors.
 
 For visibility, evaluate the float products in XYZ order, add the plane offset last and include equality at the radius boundary. The test uses `(0.6, 0.8, 0, 4)`, center `(-3, -4, 0)`, and radii 1 and the preceding float. All sixteen four-bit visibility patterns must survive packing, including at offset addresses. Scalar and vector loops use precise operations for this comparison. The benchmark checks both asymmetric side planes with a +Z/−Z depth pair and a dense set of six oblique normals. The general-frustum parity test compares 1,031 output bytes per shape to one-sphere calls, including the scalar remainder, invalid lanes and tangent spheres.
 
 For TRS and distance, exercise counts 0 through 35 with one-float offsets. Verify the neighboring sentinels and compare the written coefficients against single-transform and double-precision results. Test normalized quaternions, finite position inputs and representable outputs.
+
+## Extreme ranges and singular inputs
+
+- **Interpolation**. For finite endpoints, `lerp` returns the original endpoints at weights 0 and 1. The midpoint of opposite maximum finite floats is zero even when subtracting the endpoints overflows.
+- **View**. An eye at `(FLT_MAX, 0, 0)` looking toward `(-FLT_MAX, 0, 0)` has a valid view with a depth offset of `-FLT_MAX`. Scale the displacement when the separation exceeds float range.
+- **Inverse**. Test the matrix with columns `(49,49,0,0)`, `(1,1,0,0)`, `(0,0,1e10,0)` and `(0,0,0,1)` and its transpose. Both are singular. The large scale can amplify an elimination rounding error past the determinant cutoff. Check identity in Release and an isolated assertion in Debug.
+- **Projection**. Treat a nonzero coefficient that rounds to zero as unrepresentable. Test a field of view immediately below `kPi` with maximum aspect and a finite Reverse-Z range from the smallest positive subnormal to the largest finite float. The explicit zero in infinite Reverse-Z remains valid.
