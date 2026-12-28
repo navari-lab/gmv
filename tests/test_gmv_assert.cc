@@ -14,6 +14,9 @@ int main(int argc, char** argv) {
 #endif
     if (std::strcmp(argv[1], "inverse") == 0) {
         (void)gmv::inverse(gmv::mat4::zero());
+    } else if (std::strcmp(argv[1], "inverse-repeated") == 0) {
+        const gmv::mat4 repeated({49, 1, 0, 0}, {49, 1, 0, 0}, {0, 0, 1e10f, 0}, {0, 0, 0, 1});
+        (void)gmv::inverse(repeated);
     } else if (std::strcmp(argv[1], "projection") == 0) {
         (void)gmv::perspective_zo(0, 1, 1, 10);
     } else {

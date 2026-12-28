@@ -83,9 +83,25 @@ namespace detail {
 }
 
 [[nodiscard]] inline vec4 lerp(const vec4& a, const vec4& b, float t) noexcept {
+    if (t == 0.0f) {
+        return a;
+    }
+    if (t == 1.0f) {
+        return b;
+    }
     const f32x4 va = a.load();
     const f32x4 vb = b.load();
-    return vec4::from_batch(detail::fma(vb - va, f32x4(t), va));
+    const f32x4 delta = vb - va;
+    // Opposite finite endpoints can overflow the difference even at the midpoint.
+#if GMV_DETAIL_SIMD
+    if (!xsimd::all(xsimd::isfinite(delta))) {
+#else
+    if (!std::isfinite(delta.get(0)) || !std::isfinite(delta.get(1)) ||
+        !std::isfinite(delta.get(2)) || !std::isfinite(delta.get(3))) {
+#endif
+        return vec4::from_batch(va * f32x4(1.0f - t) + vb * f32x4(t));
+    }
+    return vec4::from_batch(detail::fma(delta, f32x4(t), va));
 }
 
 // -----------------------------------------------------------------------------
@@ -190,17 +206,25 @@ namespace detail {
         }
         const double diagonal = rows[c][c];
         det *= diagonal;
-        for (double& entry : rows[c]) {
-            entry /= diagonal;
-        }
+        // Cross-multiply before dividing the remaining coefficients. This
+        // preserves cancellation for duplicate rows and columns when the
+        // elimination factor would round before multiplication.
         for (int r = 0; r < 4; ++r) {
-            if (r == c) {
+            if (r == c || rows[r][c] == 0.0) {
                 continue;
             }
-            const double factor = rows[r][c];
-            for (int j = 0; j < 8; ++j) {
+            const double entry = rows[r][c];
+            const double factor = entry / diagonal;
+            rows[r][c] = 0.0;
+            for (int j = c + 1; j < 4; ++j) {
+                rows[r][j] = (rows[r][j] * diagonal - entry * rows[c][j]) / diagonal;
+            }
+            for (int j = 4; j < 8; ++j) {
                 rows[r][j] -= factor * rows[c][j];
             }
+        }
+        for (int j = c; j < 8; ++j) {
+            rows[c][j] /= diagonal;
         }
     }
     if (std::fabs(det) <= kEpsilonSq) {

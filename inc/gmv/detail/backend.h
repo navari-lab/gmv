@@ -23,7 +23,16 @@ using f32x4 = xsimd::make_sized_batch_t<float, 4>;
 
 namespace detail {
 using xsimd::fma;
+#if XSIMD_WITH_SSE2 && !XSIMD_WITH_SSE3
+// SSE2's horizontal sum groups XZ and YW. Match the scalar and SSE3
+// grouping so a one-ULP difference cannot change a normalization decision.
+[[nodiscard]] inline float reduce_add(const f32x4& a) noexcept {
+    const __m128 pairs = _mm_add_ps(a, _mm_shuffle_ps(a, a, _MM_SHUFFLE(2, 3, 0, 1)));
+    return _mm_cvtss_f32(_mm_add_ss(pairs, _mm_movehl_ps(pairs, pairs)));
+}
+#else
 using xsimd::reduce_add;
+#endif
 }  // namespace detail
 #else
 // Keep the same four-component load/store interface without a SIMD dependency.

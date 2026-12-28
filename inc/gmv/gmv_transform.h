@@ -123,7 +123,15 @@ namespace gmv {
 // +Z if forward is collinear with up.
 // -----------------------------------------------------------------------------
 [[nodiscard]] inline mat4 look_at(const vec3& eye, const vec3& target, const vec3& up) noexcept {
-    const vec3 f = normalize(target - eye);
+    vec3 direction = target - eye;
+    if (!std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z)) {
+        // A finite separation may exceed float range. Halve both endpoints
+        // before subtraction to preserve its direction without overflowing.
+        direction = vec3(target.x * 0.5f - eye.x * 0.5f,
+                         target.y * 0.5f - eye.y * 0.5f,
+                         target.z * 0.5f - eye.z * 0.5f);
+    }
+    const vec3 f = normalize(direction);
     if (length_sq(f) == 0.0f) {
         return mat4::identity();
     }
@@ -136,15 +144,19 @@ namespace gmv {
     const vec3 s = normalize(cross(f, safe_up));
     const vec3 u = cross(s, f);
 
-    const vec3 offset(-dot(s, eye), -dot(u, eye), dot(f, eye));
-    if (!std::isfinite(offset.x) || !std::isfinite(offset.y) || !std::isfinite(offset.z)) {
+    const auto project = [&eye](const vec3& axis) {
+        return double(axis.x) * eye.x + double(axis.y) * eye.y + double(axis.z) * eye.z;
+    };
+    const double x = -project(s), y = -project(u), z = project(f);
+    const double limit = (std::numeric_limits<float>::max)();
+    if (std::fabs(x) > limit || std::fabs(y) > limit || std::fabs(z) > limit) {
         return mat4::identity();
     }
     return mat4(
         vec4(s.x, u.x, -f.x, 0.0f),
         vec4(s.y, u.y, -f.y, 0.0f),
         vec4(s.z, u.z, -f.z, 0.0f),
-        vec4(offset, 1.0f)
+        vec4(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z), 1.0f)
     );
 }
 
@@ -160,7 +172,8 @@ namespace detail {
 }
 
 [[nodiscard]] inline bool fits_float(double v) noexcept {
-    return std::fabs(v) <= (std::numeric_limits<float>::max)();
+    return std::fabs(v) <= (std::numeric_limits<float>::max)() &&
+           (v == 0.0 || static_cast<float>(v) != 0.0f);
 }
 
 [[nodiscard]] inline mat4 perspective(float fov, float aspect, float z_near, float z_far,

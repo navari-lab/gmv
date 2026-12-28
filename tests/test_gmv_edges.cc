@@ -46,6 +46,11 @@ TEST_CASE("Column storage and component access", "[gmv][types]") {
 }
 
 TEST_CASE("Normalization thresholds and overflow", "[gmv][edges]") {
+    const gmv::vec3 cutoff(7.63774608e-7f, 2.55069039e-7f, 5.92948652e-7f);
+    REQUIRE(gmv::length_sq(cutoff) == gmv::kEpsilonSq);
+    REQUIRE(gmv::length_sq(gmv::normalize(cutoff)) == 0.0f);
+    REQUIRE(gmv::length_sq(gmv::normalize(gmv::vec4(cutoff, 0))) == 0.0f);
+    REQUIRE(gmv::normalize(gmv::quat(cutoff.x, cutoff.y, cutoff.z, 0)).w == 1.0f);
     for (float x : {0.0f, std::numeric_limits<float>::denorm_min(), 1e-6f, kInf, -kInf, kNaN}) {
         CAPTURE(x);
         REQUIRE(gmv::length_sq(gmv::normalize(gmv::vec3(x, 0, 0))) == 0.0f);
@@ -61,11 +66,26 @@ TEST_CASE("Normalization thresholds and overflow", "[gmv][edges]") {
     REQUIRE(gmv::normalize(gmv::vec3(kMax, 0, 0)).x == 1.0f);
 }
 
+TEST_CASE("Interpolation preserves finite endpoints and midpoint", "[gmv][edges]") {
+    const gmv::vec4 a(-kMax, kMax, 2, -3), b(kMax, -kMax, 4, 1);
+    const auto midpoint = gmv::lerp(a, b, 0.5f);
+    REQUIRE(midpoint.x == 0);
+    REQUIRE(midpoint.y == 0);
+    REQUIRE(midpoint.z == 3);
+    REQUIRE(midpoint.w == -1);
+    REQUIRE(gmv::lerp(a, b, 0).x == -kMax);
+    REQUIRE(gmv::lerp(a, b, 1).x == kMax);
+}
+
 TEST_CASE("Camera fallbacks preserve a right-handed basis", "[gmv][edges]") {
     const gmv::vec3 eye(2, 3, 4);
     check_identity(gmv::look_at(eye, eye, {0, 1, 0}));
     check_identity(gmv::look_at({}, {0, 0, 1e-6f}, {0, 1, 0}));
     check_identity(gmv::look_at(eye, {kNaN, 1, 0}, {0, 1, 0}));
+    const auto wide = gmv::look_at({kMax, 0, 0}, {-kMax, 0, 0}, {0, 1, 0});
+    REQUIRE(wide[0][2] == 1);
+    REQUIRE(wide[3][2] == -kMax);
+    REQUIRE(gmv::mul(wide, gmv::vec4(kMax, 0, 0, 1)).z == 0);
     for (const auto f : {gmv::vec3(0, 1, 0), gmv::vec3(0, 0, -1)}) {
         const gmv::vec3 target(eye.x + f.x, eye.y + f.y, eye.z + f.z);
         for (const auto up : {f, gmv::vec3(-f.x, -f.y, -f.z), gmv::vec3{}, gmv::vec3(kInf)}) {
@@ -121,6 +141,11 @@ TEST_CASE("Projection and inverse intermediate range", "[gmv][edges]") {
 
 #ifdef NDEBUG
 TEST_CASE("Invalid inputs return identity in release builds", "[gmv][edges]") {
+    const gmv::mat4 repeated_rows({49, 49, 0, 0}, {1, 1, 0, 0}, {0, 0, 1e10f, 0}, {0, 0, 0, 1});
+    check_identity(gmv::inverse(repeated_rows));
+    check_identity(gmv::inverse(gmv::transpose(repeated_rows)));
+    check_identity(gmv::perspective_zo(std::nextafter(gmv::kPi, 0.0f), kMax, 1, 10));
+    check_identity(gmv::perspective_rz(1, 1, std::numeric_limits<float>::denorm_min(), kMax));
     for (float d : {0.0f, gmv::kEpsilonSq, -gmv::kEpsilonSq, kNaN, kInf}) {
         check_identity(gmv::inverse(gmv::scale({d, 1, 1})));
     }
