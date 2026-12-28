@@ -2,15 +2,57 @@
 
 #include <cstddef>
 
-// Fast-math lets the compiler assume that NaN and infinity never occur. It then
-// removes the guards that normalization, projections and culling depend on.
-#if defined(__FAST_MATH__) || defined(_M_FP_FAST) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__)
-#error "gmv requires precise floating point. Remove -ffast-math, -ffinite-math-only or /fp:fast."
+// Fast math lets the compiler assume that NaN and infinity never occur, reorder
+// sums and fuse multiply-adds. fast_math.h keeps the guards and the batch results.
+// Clang and older GCC versions define no macro for options like
+// -funsafe-math-optimizations. GMV_FAST_MATH reports them by hand.
+#if defined(GMV_FAST_MATH) || defined(__FAST_MATH__) || defined(__ASSOCIATIVE_MATH__) || \
+    defined(__RECIPROCAL_MATH__) || (defined(__FINITE_MATH_ONLY__) && __FINITE_MATH_ONLY__) || defined(_M_FP_FAST)
+#define GMV_DETAIL_FAST_MATH 1
+#else
+#define GMV_DETAIL_FAST_MATH 0
+#endif
+
+// The linker keeps one copy of each inline function. Functions compiled with fast
+// math get their own names, so files with precise math in the same program never
+// call them. The types are the same in both.
+#if GMV_DETAIL_FAST_MATH
+#define GMV_DETAIL_BEGIN_FUNCTIONS inline namespace fast_math {
+#define GMV_DETAIL_END_FUNCTIONS }
+#else
+#define GMV_DETAIL_BEGIN_FUNCTIONS
+#define GMV_DETAIL_END_FUNCTIONS
+#endif
+
+// MSVC compiles the functions between PUSH and POP with precise math, or with fast
+// math but without fused multiply-add. It calls precise functions instead of
+// inlining them into fast code, so small functions stay outside.
+#if GMV_DETAIL_FAST_MATH && defined(_MSC_VER) && !defined(__clang__)
+#define GMV_DETAIL_PRECISE_PUSH __pragma(float_control(precise, on, push)) __pragma(fp_contract(off))
+#define GMV_DETAIL_UNFUSED_PUSH __pragma(float_control(push)) __pragma(fp_contract(off))
+#define GMV_DETAIL_MATH_POP __pragma(float_control(pop))
+#else
+#define GMV_DETAIL_PRECISE_PUSH
+#define GMV_DETAIL_UNFUSED_PUSH
+#define GMV_DETAIL_MATH_POP
+#endif
+
+// MSVC does not inline between fast and precise functions on its own, and GCC
+// skips the lambdas of the culling loop at -O2.
+#if defined(__GNUC__) || defined(__clang__)
+#define GMV_DETAIL_FORCE_INLINE inline __attribute__((always_inline))
+#define GMV_DETAIL_FORCE_INLINE_LAMBDA __attribute__((always_inline))
+#elif defined(_MSC_VER)
+#define GMV_DETAIL_FORCE_INLINE __forceinline
+#define GMV_DETAIL_FORCE_INLINE_LAMBDA
+#else
+#define GMV_DETAIL_FORCE_INLINE inline
+#define GMV_DETAIL_FORCE_INLINE_LAMBDA
 #endif
 
 // Visual Studio 2019 may fuse a multiply and an add under /fp:precise. Later
 // versions do not. GCC and Clang need -ffp-contract=off.
-#if defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__)
+#if defined(_MSC_VER) && _MSC_VER < 1930 && !defined(__clang__) && !GMV_DETAIL_FAST_MATH
 #pragma fp_contract(off)
 #endif
 
@@ -36,6 +78,14 @@
 #define GMV_DETAIL_SIMD 0
 #endif
 
+// For normalization. Its SIMD code is short and gets faster when MSVC inlines it.
+// The scalar code gets up to three times slower.
+#if GMV_DETAIL_SIMD
+#define GMV_DETAIL_SIMD_INLINE GMV_DETAIL_FORCE_INLINE
+#else
+#define GMV_DETAIL_SIMD_INLINE inline
+#endif
+
 namespace gmv {
 
 inline constexpr bool kUseSimd = GMV_DETAIL_SIMD != 0;
@@ -43,6 +93,7 @@ inline constexpr bool kUseSimd = GMV_DETAIL_SIMD != 0;
 #if GMV_DETAIL_SIMD
 using f32x4 = xsimd::make_sized_batch_t<float, 4>;
 
+GMV_DETAIL_BEGIN_FUNCTIONS
 namespace detail {
 using xsimd::fma;
 // xsimd groups XZ and YW in its SSE2 and WebAssembly horizontal sums. Match the
@@ -62,6 +113,7 @@ using xsimd::fma;
 using xsimd::reduce_add;
 #endif
 }  // namespace detail
+GMV_DETAIL_END_FUNCTIONS
 #else
 // Keep the same four-component load/store interface without a SIMD dependency.
 struct alignas(16) f32x4 {
@@ -81,6 +133,8 @@ struct alignas(16) f32x4 {
         }
     }
 };
+
+GMV_DETAIL_BEGIN_FUNCTIONS
 
 [[nodiscard]] inline f32x4 operator+(f32x4 a, const f32x4& b) noexcept {
     for (std::size_t i = 0; i < a.size; ++i) {
@@ -128,6 +182,7 @@ namespace detail {
 }
 
 }  // namespace detail
+GMV_DETAIL_END_FUNCTIONS
 #endif
 
 }  // namespace gmv

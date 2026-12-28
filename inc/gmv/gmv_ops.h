@@ -16,25 +16,49 @@
 #include <cstddef>
 #include <limits>
 
+#include "detail/fast_math.h"
 #include "gmv_types.h"
 
 namespace gmv {
 
+GMV_DETAIL_BEGIN_FUNCTIONS
+
+// Functions that check for NaN or infinity pass their inputs through opaque().
+// Fast math would otherwise evaluate a constant input at compile time.
 namespace detail {
+
+GMV_DETAIL_PRECISE_PUSH
+
+// Fast math could move the factor behind a product that overflows.
+[[nodiscard]] inline f32x4 scaled(const f32x4& v, float factor) noexcept {
+    return opaque(v * f32x4(factor));
+}
+
+// Fast math could turn this back into va + (vb - va) * t.
+[[nodiscard]] inline f32x4 weighted(const f32x4& va, const f32x4& vb, float t) noexcept {
+    return va * opaque(f32x4(1.0f - t)) + vb * opaque(f32x4(t));
+}
+
+GMV_DETAIL_MATH_POP
 
 // The squared length overflows only if a component reaches 2^63. One exact
 // power-of-two scale then brings every finite input back into range. NaN and
-// infinity stay nonfinite and select the fallback.
-[[nodiscard]] inline f32x4 normalized(f32x4 v, const f32x4& fallback) noexcept {
-    float len_sq = detail::reduce_add(v * v);
-    if (!std::isfinite(len_sq)) {
-        v = v * f32x4(0x1p-66f);
-        len_sq = detail::reduce_add(v * v);
+// infinity stay nonfinite and select the fallback. MSVC would call this function
+// from look_at in a file with fast math, which takes 1.7 times as long.
+[[nodiscard]] GMV_DETAIL_SIMD_INLINE f32x4 normalized(f32x4 v, const f32x4& fallback) noexcept {
+    v = GMV_DETAIL_OPAQUE(v);
+    float len_sq = reduce_add(v * v);
+    if (!is_finite_above(len_sq, kEpsilonSq)) {
+        if (is_finite(len_sq)) {
+            return fallback;
+        }
+        v = scaled(v, 0x1p-66f);
+        len_sq = reduce_add(v * v);
+        if (!is_finite_above(len_sq, kEpsilonSq)) {
+            return fallback;
+        }
     }
-    if (len_sq <= kEpsilonSq || !std::isfinite(len_sq)) {
-        return fallback;
-    }
-    return v * f32x4(1.0f / std::sqrt(len_sq));
+    return v * f32x4(1.0f / square_root(len_sq));
 }
 
 }  // namespace detail
@@ -71,7 +95,7 @@ namespace detail {
 }
 
 [[nodiscard]] inline float length(const vec4& v) noexcept {
-    return std::sqrt(length_sq(v));
+    return detail::square_root(length_sq(v));
 }
 
 [[nodiscard]] inline vec4 normalize(const vec4& v) noexcept {
@@ -85,17 +109,12 @@ namespace detail {
     if (t == 1.0f) {
         return b;
     }
-    const f32x4 va = a.load();
-    const f32x4 vb = b.load();
+    const f32x4 va = GMV_DETAIL_OPAQUE(a.load());
+    const f32x4 vb = GMV_DETAIL_OPAQUE(b.load());
     const f32x4 delta = vb - va;
     // Opposite finite endpoints can overflow the difference even at the midpoint.
-#if GMV_DETAIL_SIMD
-    if (!xsimd::all(xsimd::isfinite(delta))) {
-#else
-    if (!std::isfinite(delta.get(0)) || !std::isfinite(delta.get(1)) ||
-        !std::isfinite(delta.get(2)) || !std::isfinite(delta.get(3))) {
-#endif
-        return vec4::from_batch(va * f32x4(1.0f - t) + vb * f32x4(t));
+    if (!detail::all_finite(delta)) {
+        return vec4::from_batch(detail::weighted(va, vb, t));
     }
     return vec4::from_batch(detail::fma(delta, f32x4(t), va));
 }
@@ -116,22 +135,23 @@ namespace detail {
 }
 
 [[nodiscard]] inline quat nlerp(const quat& a, const quat& b, float t) noexcept {
-    const f32x4 va = a.load();
-    f32x4 vb = b.load();
+    t = detail::opaque(t);
+    const f32x4 va = GMV_DETAIL_OPAQUE(a.load());
+    f32x4 vb = GMV_DETAIL_OPAQUE(b.load());
     if (detail::reduce_add(va * vb) < 0.0f) {
         vb = -vb;
     }
     const f32x4 blended = detail::fma(vb - va, f32x4(t), va);
-    return normalize(quat::from_batch(blended));
+    return quat::from_batch(detail::normalized(blended, f32x4(0.0f, 0.0f, 0.0f, 1.0f)));
 }
 
 // Shortest-arc spherical linear interpolation with nlerp fallback.
 [[nodiscard]] inline quat slerp(const quat& a, const quat& b, float t) noexcept {
-    const f32x4 va = a.load();
-    f32x4 vb = b.load();
+    const f32x4 va = GMV_DETAIL_OPAQUE(a.load());
+    f32x4 vb = GMV_DETAIL_OPAQUE(b.load());
     float cos_theta = detail::reduce_add(va * vb);
 
-    if (!std::isfinite(cos_theta) || !std::isfinite(t)) {
+    if (!detail::is_finite(cos_theta) || !detail::is_finite(t)) {
         return quat::identity();
     }
 
@@ -144,15 +164,19 @@ namespace detail {
     // The linear branch also handles rounding slightly above one.
     if (cos_theta > 0.9995f) {
         const f32x4 blended = detail::fma(vb - va, f32x4(t), va);
-        return normalize(quat::from_batch(blended));
+        return quat::from_batch(detail::normalized(blended, f32x4(0.0f, 0.0f, 0.0f, 1.0f)));
     }
 
     const float theta = std::acos(cos_theta);
-    const float sin_theta = std::sin(theta);
-    const float inv_sin = 1.0f / sin_theta;
-
-    const float w0 = std::sin((1.0f - t) * theta) * inv_sin;
-    const float w1 = std::sin(t * theta) * inv_sin;
+    const float angle0 = (1.0f - t) * theta;
+    const float angle1 = t * theta;
+    // A weight near the end of the float range overflows, and sin(infinity) is NaN.
+    if (!detail::is_finite(angle0) || !detail::is_finite(angle1)) {
+        return quat::identity();
+    }
+    const float inv_sin = 1.0f / std::sin(theta);
+    const float w0 = std::sin(angle0) * inv_sin;
+    const float w1 = std::sin(angle1) * inv_sin;
 
     return quat::from_batch(detail::fma(vb, f32x4(w1), va * f32x4(w0)));
 }
@@ -169,6 +193,8 @@ namespace detail {
     );
 }
 
+GMV_DETAIL_PRECISE_PUSH
+
 // Adjugate over determinant, in double. The product of two floats is exact in
 // double, so each 2x2 minor carries one rounding and the determinant at most
 // eight, measured against the summed magnitudes of its six terms. That bound
@@ -179,7 +205,7 @@ namespace detail {
     for (std::size_t c = 0; c < 4; ++c) {
         for (std::size_t r = 0; r < 4; ++r) {
             a[c][r] = static_cast<double>(m[c][r]);
-            if (!std::isfinite(a[c][r])) {
+            if (!detail::is_finite(m[c][r])) {
                 assert(false && "gmv::inverse requires finite entries");
                 return mat4::identity();
             }
@@ -203,8 +229,8 @@ namespace detail {
         det += term;
         magnitude += std::fabs(term);
     }
-    if (std::fabs(det) <= static_cast<double>(kEpsilonSq) ||
-        std::fabs(det) <= 8.0 * std::numeric_limits<double>::epsilon() * magnitude) {
+    constexpr double rounding = 8.0 * std::numeric_limits<double>::epsilon();
+    if (std::fabs(det) <= static_cast<double>(kEpsilonSq) || std::fabs(det) <= rounding * magnitude) {
         assert(false && "gmv::inverse requires a nonsingular matrix");
         return mat4::identity();
     }
@@ -227,13 +253,14 @@ namespace detail {
          -a[3][0] * s[3] + a[3][1] * s[1] - a[3][2] * s[0],
           a[2][0] * s[3] - a[2][1] * s[1] + a[2][2] * s[0]}};
 
+    // Adding zero drops the sign of a negative zero, so an affine input keeps an
+    // exact (0, 0, 0, 1) row.
+    const double zero = detail::opaque(0.0);
     mat4 result;
     for (std::size_t c = 0; c < 4; ++c) {
         for (std::size_t r = 0; r < 4; ++r) {
-            // Adding zero drops the sign of a negative zero, so an affine input
-            // keeps an exact (0, 0, 0, 1) row.
-            const double entry = adjugate[c][r] / det + 0.0;
-            if (!(std::fabs(entry) <= static_cast<double>((std::numeric_limits<float>::max)()))) {
+            const double entry = adjugate[c][r] / det + zero;
+            if (!(std::fabs(entry) <= static_cast<double>(detail::kFloatMax))) {
                 assert(false && "gmv::inverse result outside float range");
                 return mat4::identity();
             }
@@ -242,5 +269,9 @@ namespace detail {
     }
     return result;
 }
+
+GMV_DETAIL_MATH_POP
+
+GMV_DETAIL_END_FUNCTIONS
 
 }  // namespace gmv

@@ -194,6 +194,15 @@ TEST_CASE("Quaternion interpolation outside the usual range", "[gmv][edges]") {
             REQUIRE(q.w == 1);
         }
     }
+    // The angle of a huge weight overflows for one operand or for both.
+    for (float t : {2.2e38f, -2.2e38f, kMax, -kMax}) {
+        CAPTURE(t);
+        const auto q = gmv::slerp(a, {0, 0, 1, 0}, t);
+        REQUIRE((q.x == 0 && q.y == 0 && q.z == 0 && q.w == 1));
+        for (const auto& finite : {gmv::slerp(a, {0, 0, 0.6f, 0.8f}, t), gmv::nlerp(a, quarter_turn, t)}) {
+            REQUIRE((std::isfinite(finite.x) && std::isfinite(finite.y) && std::isfinite(finite.z) && std::isfinite(finite.w)));
+        }
+    }
 }
 
 TEST_CASE("Projection and inverse intermediate range", "[gmv][edges]") {

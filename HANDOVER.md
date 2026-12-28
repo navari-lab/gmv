@@ -4,7 +4,8 @@ Read [SPEC.md](SPEC.md) and [SPEC_EDGE_CASES.md](SPEC_EDGE_CASES.md) before chan
 
 ## Implementation
 
-- [Backend selection](inc/gmv/detail/backend.h) chooses a fixed four-component implementation for Tier A. The scalar preset works without xsimd. The default direct-include path falls back automatically if compatible headers or SIMD support are absent. Compile all translation units with the same backend, ISA and precise floating-point options.
+- [Backend selection](inc/gmv/detail/backend.h) chooses a fixed four-component implementation for Tier A. The scalar preset works without xsimd. The default direct-include path falls back automatically if compatible headers or SIMD support are absent. Compile all translation units with the same backend and ISA.
+- [Fast math](inc/gmv/detail/fast_math.h) support has three parts. Functions compiled with fast math have their own inline namespace, so the linker keeps them apart from precise ones. GCC and Clang get empty `asm` statements that hide a value from the optimizer. MSVC compiles `distance_sq`, `trs_update`, `inverse`, `look_at` and the projections with precise math through `float_control`, and the culling loops without fused multiply-add.
 - [Batch kernels](inc/gmv/gmv_batch.h) use a single-entity scalar loop or native-width SIMD with a scalar remainder. Both round in the same order, so a result never depends on the array position or the instruction set. The four-lane TRS path copies translations separately. Wider kernels store translations with each block. Unit quaternion components are doubled once per entity.
 - Sphere culling recognizes paired XYZ bounds, reuses projections for opposing normals and handles general six-plane frusta. Ordered float arithmetic keeps boundary comparisons consistent. Eight-lane blocks can reject the whole group after the first plane pair. Mask output uses four-bit expansion, AVX-512 byte masks where available, NEON narrowing or SVE narrowing stores.
 - [Parity tests](tests/test_gmv_edges.cc) cover all four-bit visibility patterns, oblique tangency, invalid input, offset buffers, scalar remainders and a hash of the batch results. [The benchmark](tools/benchmark.cc) validates all three kernels against independent scalar calculations. Run it from the matching build preset with `--target benchmark`.
@@ -24,7 +25,9 @@ A second review covered every header, the build files and the tests. It found an
 - **Inverse**. Elimination still inverted some singular matrices. In a run over 1,737,941 of them it returned a result for 199,319. The function now divides the adjugate by the determinant and compares the determinant with its own rounding error. None of these matrices passes now, and the call takes 40% of the earlier time. [Operations](inc/gmv/gmv_ops.h)
 - **Distance**. SIMD lanes used fused multiply-add and the scalar remainder did not. About 11% of random inputs gave a result that depended on the array position. [Batch kernels](inc/gmv/gmv_batch.h)
 - **Normalization**. Vectors with an overflowing squared length were divided by their largest component, which could round differently from the same direction at a normal length. The scale is now an exact power of two.
-- **Compiler options**. The headers reject fast-math options and turn off contraction for Visual Studio 2019. They compile after `<windows.h>` without `NOMINMAX`. [Backend](inc/gmv/detail/backend.h)
+- **Slerp**. A weight near the end of the float range gave NaN, because its angle overflowed. The function now returns the identity.
+- **Compiler options**. The headers turn off contraction for Visual Studio 2019. They compile after `<windows.h>` without `NOMINMAX`. [Backend](inc/gmv/detail/backend.h)
+- **Fast math**. With `-ffast-math` the original headers lost their checks for NaN and infinity. All fallbacks now work with `-ffast-math`, `-ffinite-math-only` and `/fp:fast`, and files with and without these options can share a program. [Rules and limits](SPEC_EDGE_CASES.md#fast-math)
 - **WebAssembly**. A build without `-msimd128` did not compile, and the horizontal sum had the grouping problem of SSE2. The new `wasm` preset tests the SIMD backend.
 - **CMake**. Versions 3.25.0 and 3.25.1 could not configure the project. A second generator in the same checkout failed. The targets `dist`, `build-deps`, `clean-deps` and `benchmark` clashed with those of a parent project.
 - **xsimd project**. The build ran the CMake project of xsimd. It needs a C compiler, and the one that CMake picks does not work next to clang-cl. It also built its own tests if a parent project had set the common option `BUILD_TESTS`. The build now takes only the headers.
@@ -32,35 +35,35 @@ A second review covered every header, the build files and the tests. It found an
 - **iOS**. The presets use Ninja like all others, so one checkout can build every preset.
 - **Specification**. The formulas use the notation that GitHub renders correctly. The earlier notation lost backslashes and underscores there. Section 2 covers every public function, and a script compared the formulas with the code.
 
-Three new test cases fail on the earlier headers: the scale of a normalized vector, singular matrices of mixed scale, and equal bits in lanes and remainder.
+Three new test cases fail on the earlier headers: the scale of a normalized vector, singular matrices of mixed scale, and equal bits in lanes and remainder. With GCC 13, all four fast-math test cases fail without the new checks.
 
 ## Results
 
-The current code passed all 27 test cases and the benchmark checks on these targets.
+The current code passed all 31 test cases and the benchmark checks on these targets.
 
 | Target | Compiler | Run on |
 | --- | --- | --- |
-| x86-64 with SSE2, SSE4.2, AVX2, AVX-512 and scalar code | GCC 9, 10, 13 and 14, Clang 10, 14, 18 and 20 | Linux |
+| x86-64 with SSE2, SSE4.2, AVX2, AVX-512 and scalar code | GCC 9, 10, 13 and 14, Clang 10, 14, 18 and 20. AVX-512 needs GCC 10. | Linux |
 | x86-64 with SSE2, SSE4.2, AVX2, AVX-512 and scalar code | MSVC 19.50 | Windows |
-| x86-64 with SSE2, SSE4.2 and AVX2 | MSVC 19.44 | Windows |
-| x86-64 with SSE4.2 and AVX2 | clang-cl 18 | Windows |
-| x86-32 with SSE2 | Clang | Linux |
-| x86-32 with SSE2 and scalar code | MSVC 19.50 | Windows |
-| arm64 NEON | GCC 13 and Clang | QEMU |
-| SVE with 128, 256 and 512 bits, Armv7 NEON | GCC 13 | QEMU |
+| x86-64 with SSE2, AVX2 and AVX-512 | MSVC 19.44 | Windows |
+| x86-64 with SSE2, SSE4.2 and AVX2 | clang-cl 18 | Windows |
+| x86-32 with SSE2 | Clang 18 on Linux, MSVC 19.50 on Windows | Linux, Windows |
+| arm64 with NEON and scalar code | GCC 13, and Clang 18 with NEON | QEMU |
+| SVE with 128, 256 and 512 bits, Armv7 NEON | GCC 13, Clang 18 and 20 | QEMU |
 | RISC-V, ppc64le and big-endian s390x | GCC 13 | QEMU |
 | WebAssembly SIMD | Emscripten 7.0.5 | Node.js |
 
-The Debug and sanitizer builds passed on Linux and Windows, and the flush-to-zero build passed on Linux. No Windows build gave a warning. With MSVC 19.50, every header also compiles on its own in C++17, C++20 and the latest mode, with and without exceptions and RTTI. CMake 3.25.0, 3.28, 3.31 and 4.5.2 configured the project.
+The Debug and sanitizer builds passed on Linux and Windows, and the flush-to-zero build passed on Linux. Link-time optimization passed with GCC and MSVC. No build gave a warning. With MSVC 19.50, every header also compiles on its own in C++17, C++20 and the latest mode, with and without exceptions and RTTI. CMake 3.25.0, 3.28, 3.31 and 4.5.2 configured the project.
 
-The clang-cl builds needed the definition `_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`, because the installed standard library asks for Clang 19. Microsoft does not support that combination. CI uses a newer Clang and no override.
+The clang-cl 18 builds needed the definition `_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH`, because the installed standard library asks for Clang 19. Microsoft does not support that combination. The Windows image of CI brings a newer clang-cl and needs no override.
 
-**Not yet run with the current code**: macOS, iOS, Android, Windows on Arm and any Arm hardware. The workflow has not run on GitHub yet. Its first run covers macOS, the iOS simulator and arm64 on Linux and Windows. It compiles the Android and iOS device programs, and running those two needs a device. MSVC should select the scalar backend on Arm, because xsimd looks for the macro `__ARM_NEON`.
+[The first CI run](https://github.com/lwdjohari/gmv/actions/runs/52287407959) passed all 46 jobs on 28 December 2026 in five minutes. It ran the version before fast-math support, which had 27 test cases. **Apple platforms, Windows on Arm and Arm hardware have results from that run only.** The next run repeats them with the current code. **Android and iOS devices remain untested.** CI only compiles the programs for them.
 
 See [BENCHMARKS.md](BENCHMARKS.md) for the measurements.
 
 ## Open decisions
 
+- **FMA with MSVC**. For four lanes, xsimd uses FMA only if the compiler defines `__FMA__` and `__SSE__`, and MSVC defines neither. In a test on two MSVC versions, defining both made a chain of matrix products 7% to 38% faster but `mat4 * mat4` on its own up to 33% slower. The presets therefore do not define them.
 - **Small scales**. `inverse` returns the identity for a uniform scale below about `1e-4`, because the specification fixes the determinant cutoff at `1e-12`. The comparison with the rounding error detects singular matrices without that cutoff. Removing it would accept such scales and change the contract.
 - **Missing operations**. The library has no quaternion product, no rotation of a vector by a quaternion, few vec3 operators and no extraction of frustum planes from a matrix. Callers have to write their own. There is also no CMake package file, so `find_package(gmv)` does not work.
 

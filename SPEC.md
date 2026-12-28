@@ -395,7 +395,7 @@ y_{\mathrm{fb}} = \frac{H}{2}\,(1 - y_{\mathrm{ndc}})
 
 ### 2.12 Batch kernels (`gmv_batch.h`)
 
-Each formula applies to every entity $`i`$ on its own. The kernels do not fuse multiply and add, so an entity gets the same bits in a SIMD lane, in the remainder loop and in the scalar backend.
+Each formula applies to every entity $`i`$ on its own. The kernels do not fuse multiply and add, so an entity gets the same bits in a SIMD lane, in the remainder loop and in the scalar backend. With SIMD, this also holds in a file with [fast math](SPEC_EDGE_CASES.md#fast-math).
 
 `batch::distance_sq` with the reference point $`\mathbf o`$:
 
@@ -449,7 +449,7 @@ inline constexpr bool is_gpu_aligned_v =
 
 ## 4. Scalar and two-tier xsimd execution
 
-The library selects a backend at compile time. A forced scalar build or a target without compatible xsimd support uses portable C++17 arithmetic, four-component Tier A storage and one entity per Tier B iteration. The scalar profile omits xsimd. Every translation unit in a binary must use consistent feature flags and include paths. Both backends share the public layout and mathematical contract.
+The library selects a backend at compile time. A forced scalar build or a target without compatible xsimd support uses portable C++17 arithmetic, four-component Tier A storage and one entity per Tier B iteration. The scalar profile omits xsimd. Every translation unit in a binary must use consistent feature flags and include paths. Only the fast-math options may differ, because the functions then have their own names in the inline namespace `gmv::fast_math`. Both backends share the public layout and mathematical contract.
 
 The following widths apply when SIMD is enabled.
 
@@ -470,7 +470,7 @@ Most functions use only correctly rounded operations in a fixed order. They retu
 | Last bits depend on fused multiply-add | `lerp`, `nlerp`, `mul` |
 | Last bits also depend on the C library | `slerp` (`sin`, `acos`), `perspective_*` (`tan`) |
 
-Lockstep simulations should build their state from the first group. A test hashes the batch results and compares them with one constant on all platforms.
+The table applies to files without fast math. In a file with [fast math](SPEC_EDGE_CASES.md#fast-math), only the batch kernels keep their bits, and with GCC and Clang only in a SIMD build. Lockstep simulations should build their state from the first group. A test hashes the batch results and compares them with one constant on all platforms.
 
 ---
 
@@ -485,7 +485,7 @@ Lockstep simulations should build their state from the first group. A test hashe
 | `lerp(a, b, t)` | `b - a` overflows | Blend with `(1 - t) * a + t * b`. `t == 0` returns `a` and `t == 1` returns `b` in every case. |
 | `slerp(a, b, t)` | `dot(a, b) < 0.0f` | Negate `b` to enforce shortest-arc interpolation. |
 | `slerp(a, b, t)` | `abs(dot(a, b)) > 0.9995f` | Use `nlerp`, because `1 / sin(phi)` grows without bound near zero. |
-| `slerp(a, b, t)` | `dot(a, b)` or `t` is NaN or infinite | Return the identity. |
+| `slerp(a, b, t)` | `dot(a, b)`, `t`, `t * phi` or `(1 - t) * phi` is NaN or infinite | Return the identity. |
 | `look_at(eye, target, up)` | `length_sq(target - eye) <= 1e-12f`, a nonfinite eye or target, or a view offset outside float range | Return `mat4::identity()`. |
 | `look_at(eye, target, up)` | `normalize(up)` is zero, or `abs(dot(f, normalize(up))) > 0.9999f` | Use +Z as `up` if `abs(f.z) < 0.9f` and +X otherwise. |
 | `inverse(m)` | A nonfinite element, a determinant that fails either test in section 2.6, or a result outside float range | Assert in Debug and return `mat4::identity()` in Release. |
@@ -527,12 +527,13 @@ Lockstep simulations should build their state from the first group. A test hashe
 
 ## 7. Verification & Acceptance Gates
 
-The C++17 test sources use `.cc`. The [scalar oracle](tests/test_gmv_oracle.cc), [GLM comparisons](tests/test_gmv_glm.cc), [edge cases](tests/test_gmv_edges.cc) and [Debug assertion probe](tests/test_gmv_assert.cc) implement the contract. The [batch benchmark](tools/benchmark.cc) checks every output against a scalar calculation.
+The C++17 test sources use `.cc`. The [scalar oracle](tests/test_gmv_oracle.cc), [GLM comparisons](tests/test_gmv_glm.cc), [edge cases](tests/test_gmv_edges.cc), [fast-math comparison](tests/test_gmv_fast_math.cc) and [Debug assertion probe](tests/test_gmv_assert.cc) implement the contract. The [batch benchmark](tools/benchmark.cc) checks every output against a scalar calculation.
 
-1. **ABI Gate:** Compile-time `static_assert` for `sizeof`, `alignof`, `is_trivially_copyable_v`, and `is_standard_layout_v` on every target. Explicit ISA profiles also check the lane count, so a profile cannot fall back to another backend unnoticed.
+1. **ABI Gate:** Compile-time `static_assert` for `sizeof`, `alignof`, `is_trivially_copyable_v`, and `is_standard_layout_v` on every target. Explicit ISA profiles also check the selected backend, so a profile cannot fall back to another one unnoticed.
 2. **Double-Precision Reference Oracle:** Every `gmv_ops` and `gmv_transform` function validated against an independent `double`-precision scalar oracle within `1e-5f` epsilon (`1e-4f` for `inverse` and `slerp`), plus `M * inverse(M) == I` checks.
 3. **Sanitizer & Edge-Case Gate:** Zero `NaN`/`Inf` across all documented degenerate inputs; clean run under `-fsanitize=address,undefined` on GCC or Clang and `/fsanitize=address` on MSVC.
 4. **Tier B SoA Benchmark:** Validate `batch::frustum_cull_sphere` and `batch::trs_update` on 10,000+ dummy RTS entities against naive scalar loops.
 5. **Reproducibility Gate:** Batch results match single-entity calls bit for bit, and their hash matches one constant on every platform.
+6. **Fast-Math Gate:** A file compiled with `-ffast-math` or `/fp:fast` returns the same fallbacks and visibility bytes as the precise files in the same program, and ordinary results within rounding.
 
 The [CI workflow](.github/workflows/ci.yml) runs these gates on Linux, Windows, macOS, the iOS simulator and WebAssembly, and under QEMU for SVE, Armv7, RISC-V and s390x. It compiles the Android and iOS device builds.

@@ -10,6 +10,7 @@ gmv is a header-only C++17 math library for Vulkan 1.1 and later. The library is
 - Do not credit Claude: no Co-Authored-By trailer, session link or "Generated with" text, also not in a suggested commit message.
 - Scratch work goes in `./tmp`, which git ignores, and nowhere else. Move a script worth keeping to `./tools`.
 - Update every affected document in the same pass as a change. The table below says which.
+- The owner works in Git Bash on Windows. Give commands for Bash, not for PowerShell or cmd.
 - Keep the version at 1.0.0-RC1. The owner ends the release candidate.
 
 ## Commands
@@ -40,7 +41,8 @@ CI treats warnings as errors, except on macOS and iOS. Pass `-DCMAKE_COMPILE_WAR
 ## Architecture
 
 ```text
-detail/backend.h   chooses xsimd or scalar code, defines f32x4
+detail/backend.h   chooses xsimd or scalar code, defines f32x4, detects fast math
+  detail/fast_math.h    finiteness checks and rounding that survive fast math
   gmv_types.h      vectors, quat, mat4, constants, ABI checks
     gmv_ops.h      vec4 and quat math, normalize, slerp, transpose, inverse
       gmv_transform.h   vec3 helpers, products, TRS, look_at, projections
@@ -54,9 +56,12 @@ detail/backend.h   chooses xsimd or scalar code, defines f32x4
 
 **Batch kernels exist twice.** `distance_sq` and `frustum_cull_sphere` have a SIMD loop and a scalar loop, and both must change together. Culling also has separate SIMD paths for boxes, for paired normals, for general planes and for AVX-512. `trs_update` instantiates one template for both loops.
 
+**Two math modes.** Users may compile a file with `-ffast-math`, `-ffinite-math-only` or `/fp:fast`. The headers detect that from compiler macros. For options that define no macro, users define `GMV_FAST_MATH=1`, and the CMake target property of the same name does it for them. In this mode, `GMV_DETAIL_BEGIN_FUNCTIONS` opens the inline namespace `gmv::fast_math`, so the linker never mixes these functions with precise ones. Put every function between that macro and `GMV_DETAIL_END_FUNCTIONS`, and every type outside. GCC and Clang get empty `asm` statements as optimization barriers. MSVC has none and compiles the regions between `GMV_DETAIL_PRECISE_PUSH` and `GMV_DETAIL_MATH_POP` with precise math. It does not inline between precise and fast code on its own, so mark small functions that cross the border with `GMV_DETAIL_FORCE_INLINE`. Use `GMV_DETAIL_SIMD_INLINE` for normalization, because forced inlining makes its scalar code up to three times slower with MSVC. Hide an `f32x4` input with `GMV_DETAIL_OPAQUE`, not `detail::opaque`, because the call alone doubles the time of `slerp` in a scalar MSVC build. The culling loops use `GMV_DETAIL_UNFUSED_PUSH` instead, which only turns off fused multiply-add. MSVC keeps the written order of SIMD operations there, but not of plain `float` code.
+
 ## Numeric rules
 
 - Batch kernels return the same bits in a lane, in the remainder loop, on every backend and on every platform. Do not use `fma` in `gmv_batch.h` and do not reorder a sum.
+- Fast math removes `std::isfinite` and comparisons that detect NaN. Use `detail::is_finite`, `is_finite_above` or `all_finite`, also in code that looks precise, because the linker can pick the fast copy of a `std` function. Pass inputs through `detail::opaque` before such a check. In the kernels, load with `detail::load` and `splat` and calculate with `detail::exact`.
 - One test compares a hash of the batch results with a constant. A mismatch means that the results changed. Find the cause before you consider a new constant.
 - `mul`, `lerp`, `nlerp` and `slerp` may differ in the last bits between targets. [SPEC.md](SPEC.md) section 4.1 lists the functions that must not.
 - `detail::reduce_add` adds `(x + y) + (z + w)`. xsimd groups differently on SSE2 and WebAssembly, and the difference moves a vector across the normalization cutoff.
@@ -68,6 +73,7 @@ detail/backend.h   chooses xsimd or scalar code, defines f32x4
 ## Tests
 
 - `test_gmv_oracle.cc` compares with independent double-precision code, `test_gmv_glm.cc` with GLM, and `test_gmv_edges.cc` covers fallbacks, limits and parity.
+- `test_gmv_fast_math.cc` compares `fast_math_calls.cc`, the one file with fast math, with precise code in the same program. Add every new function to the table in `gmv_calls.h`.
 - Put a check of a Release fallback inside `#ifdef NDEBUG`. The same input aborts in Debug.
 - To cover the assertion, add an operation to `test_gmv_assert.cc` and to the `assert-` loop in `CMakeLists.txt`. The probe passes only if the message contains `gmv` followed by the operation name.
 - Build random inputs from integers, as the `Random` helper does. Library distributions differ between platforms.
@@ -86,4 +92,4 @@ GitHub runs Markdown before it renders math. Put display math in a `math` fence 
 
 ## CI
 
-[ci.yml](.github/workflows/ci.yml) builds and tests on Linux, Windows, macOS, the iOS simulator, WebAssembly and QEMU. It also covers the oldest supported toolchain and direct use of the headers. The jobs use the presets, so the same commands reproduce a failure locally. Add a new job to the `needs` list of `passed`, the one check that branch protection has to require. Actions are pinned to commit hashes.
+[ci.yml](.github/workflows/ci.yml) builds and tests on Linux, Windows, macOS, the iOS simulator, WebAssembly and QEMU. It also covers the oldest supported toolchain, direct use of the headers and whole programs with fast math. The jobs use the presets, so the same commands reproduce a failure locally. Add a new job to the `needs` list of `passed`, the one check that branch protection has to require. Actions are pinned to commit hashes.

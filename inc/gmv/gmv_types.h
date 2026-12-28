@@ -89,8 +89,8 @@ struct alignas(4) vec3 {
     float z = 0.0f;
 
     constexpr vec3() noexcept = default;
-    constexpr vec3(float x_, float y_, float z_) noexcept : x(x_), y(y_), z(z_) {}
-    explicit constexpr vec3(float s) noexcept : x(s), y(s), z(s) {}
+    GMV_DETAIL_FORCE_INLINE constexpr vec3(float x_, float y_, float z_) noexcept : x(x_), y(y_), z(z_) {}
+    GMV_DETAIL_FORCE_INLINE explicit constexpr vec3(float s) noexcept : x(s), y(s), z(s) {}
 
     [[nodiscard]] constexpr float& operator[](std::size_t i) noexcept {
         assert(i < 3);
@@ -112,11 +112,11 @@ struct alignas(16) vec4 {
     float w = 0.0f;
 
     constexpr vec4() noexcept = default;
-    constexpr vec4(float x_, float y_, float z_, float w_) noexcept
+    GMV_DETAIL_FORCE_INLINE constexpr vec4(float x_, float y_, float z_, float w_) noexcept
         : x(x_), y(y_), z(z_), w(w_) {}
-    constexpr vec4(const vec3& v, float w_) noexcept
+    GMV_DETAIL_FORCE_INLINE constexpr vec4(const vec3& v, float w_) noexcept
         : x(v.x), y(v.y), z(v.z), w(w_) {}
-    explicit constexpr vec4(float s) noexcept : x(s), y(s), z(s), w(s) {}
+    GMV_DETAIL_FORCE_INLINE explicit constexpr vec4(float s) noexcept : x(s), y(s), z(s), w(s) {}
 
     [[nodiscard]] constexpr float& operator[](std::size_t i) noexcept {
         assert(i < 4);
@@ -150,10 +150,10 @@ struct alignas(16) quat {
     float w = 1.0f;
 
     constexpr quat() noexcept = default;
-    constexpr quat(float x_, float y_, float z_, float w_) noexcept
+    GMV_DETAIL_FORCE_INLINE constexpr quat(float x_, float y_, float z_, float w_) noexcept
         : x(x_), y(y_), z(z_), w(w_) {}
 
-    [[nodiscard]] static constexpr quat identity() noexcept {
+    [[nodiscard]] GMV_DETAIL_FORCE_INLINE static constexpr quat identity() noexcept {
         return quat(0.0f, 0.0f, 0.0f, 1.0f);
     }
 
@@ -175,14 +175,14 @@ struct alignas(16) mat4 {
     vec4 cols[4]{};
 
     constexpr mat4() noexcept = default;
-    constexpr mat4(const vec4& c0, const vec4& c1, const vec4& c2, const vec4& c3) noexcept
+    GMV_DETAIL_FORCE_INLINE constexpr mat4(const vec4& c0, const vec4& c1, const vec4& c2, const vec4& c3) noexcept
         : cols{c0, c1, c2, c3} {}
 
     [[nodiscard]] static constexpr mat4 zero() noexcept {
         return mat4(vec4(0.0f), vec4(0.0f), vec4(0.0f), vec4(0.0f));
     }
 
-    [[nodiscard]] static constexpr mat4 identity() noexcept {
+    [[nodiscard]] GMV_DETAIL_FORCE_INLINE static constexpr mat4 identity() noexcept {
         return mat4(
             vec4(1.0f, 0.0f, 0.0f, 0.0f),
             vec4(0.0f, 1.0f, 0.0f, 0.0f),

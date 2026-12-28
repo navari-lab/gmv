@@ -11,11 +11,12 @@
 
 #include <cassert>
 #include <cmath>
-#include <limits>
 
 #include "gmv_ops.h"
 
 namespace gmv {
+
+GMV_DETAIL_BEGIN_FUNCTIONS
 
 // -----------------------------------------------------------------------------
 // Tier A Vector Helpers
@@ -24,15 +25,15 @@ namespace gmv {
     return vec3(a.x - b.x, a.y - b.y, a.z - b.z);
 }
 
-[[nodiscard]] inline float dot(const vec3& a, const vec3& b) noexcept {
+[[nodiscard]] GMV_DETAIL_FORCE_INLINE float dot(const vec3& a, const vec3& b) noexcept {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-[[nodiscard]] inline float length_sq(const vec3& v) noexcept {
+[[nodiscard]] GMV_DETAIL_FORCE_INLINE float length_sq(const vec3& v) noexcept {
     return dot(v, v);
 }
 
-[[nodiscard]] inline vec3 cross(const vec3& a, const vec3& b) noexcept {
+[[nodiscard]] GMV_DETAIL_FORCE_INLINE vec3 cross(const vec3& a, const vec3& b) noexcept {
     return vec3(
         a.y * b.z - a.z * b.y,
         a.z * b.x - a.x * b.z,
@@ -41,7 +42,7 @@ namespace gmv {
 }
 
 // Safe normalize: returns (0,0,0) if length_sq <= 1e-12f (never emits NaN).
-[[nodiscard]] inline vec3 normalize(const vec3& v) noexcept {
+[[nodiscard]] GMV_DETAIL_SIMD_INLINE vec3 normalize(const vec3& v) noexcept {
     const f32x4 unit = detail::normalized(f32x4(v.x, v.y, v.z, 0.0f), f32x4(0.0f));
     return vec3(unit.get(0), unit.get(1), unit.get(2));
 }
@@ -118,21 +119,28 @@ namespace gmv {
     return r;
 }
 
+GMV_DETAIL_PRECISE_PUSH
+
 // -----------------------------------------------------------------------------
 // View Matrix: look_at (RH, Y-Up)
 // Edge-case guards: returns identity if eye == target; falls back up axis to
 // +Z if forward is collinear with up.
 // -----------------------------------------------------------------------------
 [[nodiscard]] inline mat4 look_at(const vec3& eye, const vec3& target, const vec3& up) noexcept {
-    vec3 direction = target - eye;
-    if (!std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z)) {
+    const f32x4 from = GMV_DETAIL_OPAQUE(f32x4(eye.x, eye.y, eye.z, 0.0f));
+    const f32x4 to = GMV_DETAIL_OPAQUE(f32x4(target.x, target.y, target.z, 0.0f));
+#if GMV_DETAIL_SIMD || GMV_DETAIL_BARRIERS
+    f32x4 direction = to - from;
+#else
+    f32x4 direction(target.x - eye.x, target.y - eye.y, target.z - eye.z, 0.0f);
+#endif
+    if (!detail::all_finite(direction)) {
         // A finite separation may exceed float range. Halve both endpoints
         // before subtraction to preserve its direction without overflowing.
-        direction = vec3(target.x * 0.5f - eye.x * 0.5f,
-                         target.y * 0.5f - eye.y * 0.5f,
-                         target.z * 0.5f - eye.z * 0.5f);
+        direction = detail::scaled(to, 0.5f) - detail::scaled(from, 0.5f);
     }
-    const vec3 f = normalize(direction);
+    direction = detail::normalized(direction, f32x4(0.0f));
+    const vec3 f(direction.get(0), direction.get(1), direction.get(2));
     if (length_sq(f) == 0.0f) {
         return mat4::identity();
     }
@@ -150,7 +158,7 @@ namespace gmv {
                double(axis.z) * double(eye.z);
     };
     const double x = -project(s), y = -project(u), z = project(f);
-    const double limit = double((std::numeric_limits<float>::max)());
+    const double limit = double(detail::kFloatMax);
     if (std::fabs(x) > limit || std::fabs(y) > limit || std::fabs(z) > limit) {
         return mat4::identity();
     }
@@ -173,15 +181,15 @@ namespace detail {
     return mat4::identity();
 }
 
-[[nodiscard]] inline bool fits_float(double v) noexcept {
-    return std::fabs(v) <= double((std::numeric_limits<float>::max)()) &&
-           (v == 0.0 || static_cast<float>(v) != 0.0f);
+[[nodiscard]] GMV_DETAIL_FORCE_INLINE bool fits_float(double v) noexcept {
+    return std::fabs(v) <= double(kFloatMax) &&
+           (v == 0.0 || opaque(static_cast<float>(v)) != 0.0f);
 }
 
 [[nodiscard]] inline mat4 perspective(float fov, float aspect, float z_near, float z_far,
                                       bool reverse, bool infinite) noexcept {
-    if (!(fov > 0.0f && fov < kPi && aspect > kEpsilon && std::isfinite(aspect) &&
-          z_near > 0.0f && std::isfinite(z_near) && (infinite || (z_far > z_near && std::isfinite(z_far))))) {
+    if (!is_finite(fov) || !is_finite(aspect) || !is_finite(z_near) || !is_finite(z_far) ||
+        !(fov > 0.0f && fov < kPi && aspect > kEpsilon && z_near > 0.0f && (infinite || z_far > z_near))) {
         return invalid_projection();
     }
 
@@ -204,11 +212,14 @@ namespace detail {
 
 [[nodiscard]] inline mat4 ortho(float left, float right, float bottom, float top,
                                 float z_near, float z_far, bool reverse) noexcept {
+    if (!is_finite(left) || !is_finite(right) || !is_finite(bottom) ||
+        !is_finite(top) || !is_finite(z_near) || !is_finite(z_far)) {
+        return invalid_projection();
+    }
     const double width = double(right) - double(left);
     const double height = double(top) - double(bottom);
     const double depth = double(z_far) - double(z_near);
-    if (width == 0.0 || height == 0.0 || depth <= 0.0 ||
-        !std::isfinite(width) || !std::isfinite(height) || !std::isfinite(depth)) {
+    if (width == 0.0 || height == 0.0 || depth <= 0.0) {
         return invalid_projection();
     }
     const double x = 2.0 / width;
@@ -252,5 +263,9 @@ namespace detail {
                                    float z_near, float z_far) noexcept {
     return detail::ortho(left, right, bottom, top, z_near, z_far, true);
 }
+
+GMV_DETAIL_MATH_POP
+
+GMV_DETAIL_END_FUNCTIONS
 
 }  // namespace gmv

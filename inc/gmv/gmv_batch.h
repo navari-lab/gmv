@@ -8,13 +8,12 @@
 
 #pragma once
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <type_traits>
 
+#include "detail/fast_math.h"
 #include "gmv_types.h"
 
 namespace gmv::batch {
@@ -30,10 +29,54 @@ using b32xN = bool;
 inline constexpr std::size_t kLanes = 1;
 #endif
 
-#if GMV_DETAIL_SIMD
+// Normalized frustum plane: dot(normal, p) + d >= 0 is inside.
+struct alignas(16) Plane {
+    float nx = 0.0f;
+    float ny = 0.0f;
+    float nz = 0.0f;
+    float d  = 0.0f;
+};
+
+// One float array per component. Input rotations are unit quaternions.
+struct Trs {
+    const float* tx;
+    const float* ty;
+    const float* tz;
+    const float* qx;
+    const float* qy;
+    const float* qz;
+    const float* qw;
+    const float* sx;
+    const float* sy;
+    const float* sz;
+};
+
+// Column-major affine output. The implicit last row is (0, 0, 0, 1).
+struct Affine {
+    float* cols[4][3];
+};
+
+GMV_DETAIL_BEGIN_FUNCTIONS
+
 namespace detail {
 
-inline void store_visibility(std::uint8_t* out, const b32xN& inside) noexcept {
+using gmv::detail::all_finite;
+using gmv::detail::exact;
+using gmv::detail::float_bits;
+using gmv::detail::is_finite;
+using gmv::detail::kFloatMax;
+using gmv::detail::opaque;
+
+#if GMV_DETAIL_SIMD
+[[nodiscard]] GMV_DETAIL_FORCE_INLINE exact<f32xN> load(const float* data) noexcept {
+    return f32xN::load_unaligned(data);
+}
+
+[[nodiscard]] GMV_DETAIL_FORCE_INLINE exact<f32xN> splat(float v) noexcept {
+    return f32xN(v);
+}
+
+GMV_DETAIL_FORCE_INLINE void store_visibility(std::uint8_t* out, const b32xN& inside) noexcept {
 #if XSIMD_WITH_AVX512BW && defined(__AVX512VL__)
     static_assert(kLanes == 16);
     const auto mask = static_cast<__mmask16>(inside.mask());
@@ -62,43 +105,90 @@ inline void store_visibility(std::uint8_t* out, const b32xN& inside) noexcept {
     }
 #endif
 }
-
-}  // namespace detail
 #endif
 
-// Normalized frustum plane: dot(normal, p) + d >= 0 is inside.
-struct alignas(16) Plane {
-    float nx = 0.0f;
-    float ny = 0.0f;
-    float nz = 0.0f;
-    float d  = 0.0f;
-};
+GMV_DETAIL_PRECISE_PUSH
 
-#if GMV_DETAIL_SIMD
-namespace detail {
+[[nodiscard]] inline bool has_normal(const Plane& plane, float x, float y, float z) noexcept {
+    return plane.nx == x && plane.ny == y && plane.nz == z;
+}
 
 // Common orthographic volumes have paired inward normals in XYZ order.
 // Check all components so arbitrary frusta always take the general path.
 [[nodiscard]] inline bool is_box(const Plane* planes) noexcept {
-    for (int p = 0; p < 6; ++p) {
-        const float sign = p % 2 == 0 ? 1.0f : -1.0f;
-        if (planes[p].nx != (p < 2 ? sign : 0.0f) ||
-            planes[p].ny != (p >= 2 && p < 4 ? sign : 0.0f) ||
-            planes[p].nz != (p >= 4 ? sign : 0.0f)) {
+    return has_normal(planes[0], 1, 0, 0) && has_normal(planes[1], -1, 0, 0) &&
+           has_normal(planes[2], 0, 1, 0) && has_normal(planes[3], 0, -1, 0) &&
+           has_normal(planes[4], 0, 0, 1) && has_normal(planes[5], 0, 0, -1);
+}
+
+// In an oriented box the opposite plane can reuse each dot product.
+[[nodiscard]] inline bool is_paired(const Plane* planes) noexcept {
+    for (int p = 0; p < 6; p += 2) {
+        if (!has_normal(planes[p + 1], -planes[p].nx, -planes[p].ny, -planes[p].nz)) {
             return false;
         }
     }
     return true;
 }
 
-[[nodiscard]] inline b32xN inside_pair(const f32xN& position, const f32xN& neg_radius,
-                                       const Plane* pair) noexcept {
-    return (position + f32xN(pair[0].d) >= neg_radius) &
-           (f32xN(pair[1].d) - position >= neg_radius);
+#if GMV_DETAIL_BARRIERS
+// The plane test is false if a distance is NaN, but GCC and Clang do not keep that
+// rule with fast math. This copy of the planes never leads to NaN. An offset of
+// infinity becomes the largest float, which gives the same visibility. Returns
+// false for NaN and negative infinity, which cull every sphere.
+[[nodiscard]] inline bool copy_finite(const Plane* planes, Plane* out) noexcept {
+    for (int p = 0; p < 6; ++p) {
+        Plane plane = planes[p];
+        if (opaque(float_bits(plane.d)) == 0x7f800000u) {
+            plane.d = kFloatMax;
+        }
+        if (!all_finite(f32x4(plane.nx, plane.ny, plane.nz, plane.d))) {
+            return false;
+        }
+        out[p] = plane;
+    }
+    return true;
+}
+#endif
+
+// Scalar backend and partial final batch
+inline void cull_remainder(std::size_t i,
+                           std::size_t count,
+                           const Plane* planes,
+                           const float* cx,
+                           const float* cy,
+                           const float* cz,
+                           const float* r,
+                           std::uint8_t* out_visible) noexcept {
+    using real = exact<float>;
+    for (; i < count; ++i) {
+        const real x = cx[i];
+        const real y = cy[i];
+        const real z = cz[i];
+        const float neg_rad = -r[i];
+
+        if (!is_finite(x) || !is_finite(y) || !is_finite(z) ||
+            !is_finite(neg_rad) || neg_rad > 0.0f) {
+            out_visible[i] = 0;
+            continue;
+        }
+        std::uint8_t vis = 1;
+        for (int p = 0; p < 6; ++p) {
+            const float dist =
+                real(planes[p].nx) * x +
+                real(planes[p].ny) * y +
+                real(planes[p].nz) * z +
+                real(planes[p].d);
+            if (!(dist >= neg_rad)) {
+                vis = 0;
+                break;
+            }
+        }
+        out_visible[i] = vis;
+    }
 }
 
 }  // namespace detail
-#endif
 
 // -----------------------------------------------------------------------------
 // Bulk Squared Distance (SoA)
@@ -117,27 +207,56 @@ inline void distance_sq(std::size_t count,
                         float* out_dist_sq) noexcept {
     std::size_t i = 0;
 #if GMV_DETAIL_SIMD
-    const f32xN rx(ref_x);
-    const f32xN ry(ref_y);
-    const f32xN rz(ref_z);
+    const auto rx = detail::splat(ref_x);
+    const auto ry = detail::splat(ref_y);
+    const auto rz = detail::splat(ref_z);
 
     for (; count - i >= kLanes; i += kLanes) {
-        const f32xN dx = f32xN::load_unaligned(px + i) - rx;
-        const f32xN dy = f32xN::load_unaligned(py + i) - ry;
-        const f32xN dz = f32xN::load_unaligned(pz + i) - rz;
+        const auto dx = detail::load(px + i) - rx;
+        const auto dy = detail::load(py + i) - ry;
+        const auto dz = detail::load(pz + i) - rz;
 
         const f32xN d2 = dx * dx + dy * dy + dz * dz;
         d2.store_unaligned(out_dist_sq + i);
     }
 #endif
     // Scalar backend and partial final batch
+    using real = detail::exact<float>;
     for (; i < count; ++i) {
-        const float dx = px[i] - ref_x;
-        const float dy = py[i] - ref_y;
-        const float dz = pz[i] - ref_z;
+        const real dx = real(px[i]) - real(ref_x);
+        const real dy = real(py[i]) - real(ref_y);
+        const real dz = real(pz[i]) - real(ref_z);
         out_dist_sq[i] = dx * dx + dy * dy + dz * dz;
     }
 }
+
+GMV_DETAIL_MATH_POP
+GMV_DETAIL_UNFUSED_PUSH
+
+namespace detail {
+
+#if GMV_DETAIL_SIMD
+[[nodiscard]] inline b32xN inside_pair(const exact<f32xN>& position, const exact<f32xN>& neg_radius,
+                                       const Plane* pair) noexcept {
+    return (position + splat(pair[0].d) >= neg_radius) &
+           (splat(pair[1].d) - position >= neg_radius);
+}
+#endif
+
+#if GMV_DETAIL_SIMD && XSIMD_WITH_AVX512F
+// Lanes of mask in which v is finite.
+[[nodiscard]] inline __mmask16 finite_mask(__mmask16 mask, const f32xN& v) noexcept {
+    const __m512i magnitude = _mm512_and_si512(opaque(float_bits(v)), _mm512_set1_epi32(0x7fffffff));
+    return _mm512_mask_cmplt_epi32_mask(mask, magnitude, _mm512_set1_epi32(0x7f800000));
+}
+
+// Lanes of mask in which a >= b.
+[[nodiscard]] inline __mmask16 not_less_mask(__mmask16 mask, const f32xN& a, const f32xN& b) noexcept {
+    return _mm512_mask_cmp_ps_mask(mask, a, b, _CMP_GE_OQ);
+}
+#endif
+
+}  // namespace detail
 
 // -----------------------------------------------------------------------------
 // Bulk 6-Plane Frustum Culling against Bounding Spheres (SoA)
@@ -152,75 +271,86 @@ inline void frustum_cull_sphere(std::size_t count,
                                 const float* r,
                                 std::uint8_t* out_visible) noexcept {
     std::size_t i = 0;
+#if GMV_DETAIL_BARRIERS
+    if (count == 0) {
+        return;
+    }
+    Plane finite[6];
+    if (!detail::copy_finite(planes, finite)) {
+        std::memset(out_visible, 0, count);
+        return;
+    }
+    planes = finite;
+#endif
 #if GMV_DETAIL_SIMD
     if (count >= kLanes && detail::is_box(planes)) {
         for (; count - i >= kLanes; i += kLanes) {
-            const auto radius = f32xN::load_unaligned(r + i);
-            // Opposing comparisons reject nonfinite positions on either side.
-            const auto inside = (radius >= f32xN(0.0f)) & xsimd::isfinite(radius) &
-                detail::inside_pair(f32xN::load_unaligned(cx + i), -radius, planes) &
-                detail::inside_pair(f32xN::load_unaligned(cy + i), -radius, planes + 2) &
-                detail::inside_pair(f32xN::load_unaligned(cz + i), -radius, planes + 4);
+            const auto x = detail::load(cx + i);
+            const auto y = detail::load(cy + i);
+            const auto z = detail::load(cz + i);
+            const auto radius = detail::load(r + i);
+            auto inside = (radius >= detail::splat(0.0f)) & detail::is_finite(radius) &
+                detail::inside_pair(x, -radius, planes) &
+                detail::inside_pair(y, -radius, planes + 2) &
+                detail::inside_pair(z, -radius, planes + 4);
+            // The opposing comparisons reject nonfinite positions on either side, but
+            // only with precise math.
+#if GMV_DETAIL_BARRIERS
+            inside = inside & detail::is_finite(x) & detail::is_finite(y) & detail::is_finite(z);
+#endif
             detail::store_visibility(out_visible + i, inside);
         }
     }
     if (count - i >= kLanes) {
-        // In an oriented box the opposite plane can reuse each dot product.
-        bool paired = true;
-        for (int p = 0; p < 6; p += 2) {
-            paired = paired && planes[p].nx == -planes[p + 1].nx &&
-                     planes[p].ny == -planes[p + 1].ny && planes[p].nz == -planes[p + 1].nz;
-        }
+        const bool paired = detail::is_paired(planes);
         struct WidePlane {
-            f32xN nx, ny, nz, d;
+            detail::exact<f32xN> nx, ny, nz, d;
         };
         WidePlane wide[6];
         for (int p = 0; p < 6; ++p) {
-            wide[p] = {f32xN(planes[p].nx), f32xN(planes[p].ny),
-                       f32xN(planes[p].nz), f32xN(planes[p].d)};
+            wide[p] = {detail::splat(planes[p].nx), detail::splat(planes[p].ny),
+                       detail::splat(planes[p].nz), detail::splat(planes[p].d)};
         }
 #if XSIMD_WITH_AVX512F
         // Even a perspective frustum can have an axis-aligned depth pair.
-        const bool depth_axis = planes[4].nx == 0 && planes[4].ny == 0 && planes[4].nz == 1 &&
-                                planes[5].nx == 0 && planes[5].ny == 0 && planes[5].nz == -1;
+        const bool depth_axis = detail::has_normal(planes[4], 0, 0, 1) && detail::has_normal(planes[5], 0, 0, -1);
 #endif
-        const f32xN limit((std::numeric_limits<float>::max)());
         for (; count - i >= kLanes; i += kLanes) {
-            const auto x = f32xN::load_unaligned(cx + i);
-            const auto y = f32xN::load_unaligned(cy + i);
-            const auto z = f32xN::load_unaligned(cz + i);
-            const auto radius = f32xN::load_unaligned(r + i);
-            const auto project = [&](const WidePlane& plane) {
+            const auto x = detail::load(cx + i);
+            const auto y = detail::load(cy + i);
+            const auto z = detail::load(cz + i);
+            const auto radius = detail::load(r + i);
+            const auto project = [&](const WidePlane& plane) GMV_DETAIL_FORCE_INLINE_LAMBDA {
                 return plane.nx * x + plane.ny * y + plane.nz * z;
             };
 #if XSIMD_WITH_AVX512F
             // Feed each predicate directly to the next compare. Reducing batch_bool
             // with operator& moves each mask through general registers on MSVC.
-            __mmask16 live = _mm512_cmp_ps_mask(xsimd::abs(x), limit, _CMP_LE_OQ);
-            live = _mm512_mask_cmp_ps_mask(live, xsimd::abs(y), limit, _CMP_LE_OQ);
-            live = _mm512_mask_cmp_ps_mask(live, xsimd::abs(z), limit, _CMP_LE_OQ);
-            live = _mm512_mask_cmp_ps_mask(live, radius, limit, _CMP_LE_OQ);
-            live = _mm512_mask_cmp_ps_mask(live, radius, _mm512_setzero_ps(), _CMP_GE_OQ);
+            __mmask16 live = detail::finite_mask(0xffff, x);
+            live = detail::finite_mask(live, y);
+            live = detail::finite_mask(live, z);
+            live = detail::finite_mask(live, radius);
+            live = detail::not_less_mask(live, radius, detail::splat(0.0f));
 
-            const auto clip_pair = [&](int index, __mmask16 mask) {
+            const auto clip_pair = [&](int index, __mmask16 mask) GMV_DETAIL_FORCE_INLINE_LAMBDA {
                 const auto dot = project(wide[index]);
                 const auto opposite = paired ? -dot : project(wide[index + 1]);
-                mask = _mm512_mask_cmp_ps_mask(mask, dot + wide[index].d, -radius, _CMP_GE_OQ);
-                return _mm512_mask_cmp_ps_mask(mask, opposite + wide[index + 1].d, -radius, _CMP_GE_OQ);
+                mask = detail::not_less_mask(mask, dot + wide[index].d, -radius);
+                return detail::not_less_mask(mask, opposite + wide[index + 1].d, -radius);
             };
             live = clip_pair(0, live);
             live = clip_pair(2, live);
             if (depth_axis) {
-                live = _mm512_mask_cmp_ps_mask(live, z + wide[4].d, -radius, _CMP_GE_OQ);
-                live = _mm512_mask_cmp_ps_mask(live, wide[5].d - z, -radius, _CMP_GE_OQ);
+                live = detail::not_less_mask(live, z + wide[4].d, -radius);
+                live = detail::not_less_mask(live, wide[5].d - z, -radius);
             } else {
                 live = clip_pair(4, live);
             }
             detail::store_visibility(out_visible + i, b32xN(live));
 #else
-            auto inside = (xsimd::abs(x) <= limit) & (xsimd::abs(y) <= limit) &
-                          (xsimd::abs(z) <= limit) & (radius <= limit) & (radius >= f32xN(0.0f));
-            const auto pair_intersects = [&](int index) {
+            auto inside = detail::is_finite(x) & detail::is_finite(y) & detail::is_finite(z) &
+                          detail::is_finite(radius) & (radius >= detail::splat(0.0f));
+            const auto pair_intersects = [&](int index) GMV_DETAIL_FORCE_INLINE_LAMBDA {
                 const auto dot = project(wide[index]);
                 const auto opposite = paired ? -dot : project(wide[index + 1]);
                 return (dot + wide[index].d >= -radius) &
@@ -239,66 +369,26 @@ inline void frustum_cull_sphere(std::size_t count,
         }
     }
 #endif
-    // Scalar backend and partial final batch
-    for (; i < count; ++i) {
-        const float x = cx[i];
-        const float y = cy[i];
-        const float z = cz[i];
-        const float neg_rad = -r[i];
-
-        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
-            !std::isfinite(neg_rad) || neg_rad > 0.0f) {
-            out_visible[i] = 0;
-            continue;
-        }
-        std::uint8_t vis = 1;
-        for (int p = 0; p < 6; ++p) {
-            const float dist =
-                planes[p].nx * x +
-                planes[p].ny * y +
-                planes[p].nz * z +
-                planes[p].d;
-            if (!(dist >= neg_rad)) {
-                vis = 0;
-                break;
-            }
-        }
-        out_visible[i] = vis;
-    }
+    detail::cull_remainder(i, count, planes, cx, cy, cz, r, out_visible);
 }
 
-// One float array per component. Input rotations are unit quaternions.
-struct Trs {
-    const float* tx;
-    const float* ty;
-    const float* tz;
-    const float* qx;
-    const float* qy;
-    const float* qz;
-    const float* qw;
-    const float* sx;
-    const float* sy;
-    const float* sz;
-};
-
-// Column-major affine output. The implicit last row is (0, 0, 0, 1).
-struct Affine {
-    float* cols[4][3];
-};
+GMV_DETAIL_MATH_POP
+GMV_DETAIL_PRECISE_PUSH
 
 namespace detail {
 
-template <typename T>
+template <typename Value>
 inline void update_trs(const Trs& in, const Affine& out, std::size_t i) noexcept {
-    const auto load = [i](const float* data) {
-        if constexpr (std::is_same_v<T, float>) {
+    using T = exact<Value>;
+    const auto load = [i](const float* data) -> T {
+        if constexpr (std::is_same_v<Value, float>) {
             return data[i];
         } else {
-            return T::load_unaligned(data + i);
+            return Value::load_unaligned(data + i);
         }
     };
-    const auto store = [i](float* data, T v) {
-        if constexpr (std::is_same_v<T, float>) {
+    const auto store = [i](float* data, const Value& v) {
+        if constexpr (std::is_same_v<Value, float>) {
             data[i] = v;
         } else {
             v.store_unaligned(data + i);
@@ -317,7 +407,7 @@ inline void update_trs(const Trs& in, const Affine& out, std::size_t i) noexcept
     const T xx = x * x2, yy = y * y2, zz = z * z2;
     const T xy = x * y2, xz = x * z2, yz = y * z2;
     const T wx = w * x2, wy = w * y2, wz = w * z2;
-    const T one(1.0f);
+    const T one = Value(1.0f);
 
     store(out.cols[0][0], (one - (yy + zz)) * sx);
     store(out.cols[0][1], (xy + wz) * sx);
@@ -357,5 +447,8 @@ inline void trs_update(std::size_t count, const Trs& in, const Affine& out) noex
         detail::update_trs<float>(in, out, i);
     }
 }
+
+GMV_DETAIL_MATH_POP
+GMV_DETAIL_END_FUNCTIONS
 
 }  // namespace gmv::batch

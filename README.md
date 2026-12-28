@@ -12,6 +12,40 @@
 
 **1.0.0-RC1** is a header-only C++17 math library for Vulkan 1.1 and later. It supports xsimd for four-lane vector math and native-width batch kernels, plus a portable scalar backend. The public API lives in five `.h` files under `inc/gmv`.
 
+## Features
+
+The SIMD column shows how a feature uses vector registers when a SIMD backend is active. "4 lanes" works on one object at a time. "Full width" processes as many entities per step as the widest enabled register holds. The scalar backend supports every feature in this table.
+
+| Feature | What you get | SIMD | Why it exists | Benefit |
+| --- | --- | --- | --- | --- |
+| **Types and memory** | | | | |
+| Core types | `vec2`, `vec3`, `vec4`, `quat`, `mat4` | 4 lanes for `vec4`, `quat`, `mat4` | CPU and shader code must agree on the layout. | Matrices are column-major as in SPIR-V, so you upload them without a transpose. |
+| Stable layout | Fixed size and alignment on every instruction set | – | Wider registers often change the size of math types. | AVX2 and AVX-512 builds keep the same data layout as SSE2 builds. |
+| GPU layout check | `is_gpu_aligned_v<T>` | – | Wrong alignment in a uniform or storage block corrupts data silently. | A `static_assert` finds a struct with the wrong alignment at compile time. |
+| **Single objects** | | | | |
+| Vectors | Arithmetic, `dot`, `cross`, `length`, `normalize`, `lerp` | 4 lanes for `vec4` and `normalize` | Every camera, light and physics step needs them. | `normalize` returns zero for a vector without a usable direction, never NaN. |
+| Quaternions | `normalize`, `conjugate`, `nlerp`, `slerp`, `to_mat4` | 4 lanes, except `to_mat4` | Animation and cameras need smooth rotation. | Interpolation takes the shorter arc. The order `(x, y, z, w)` matches glTF 2.0. |
+| Matrices | `mul`, `transpose`, `inverse` | 4 lanes for `mul` | Transforms combine and undo matrices all the time. | `inverse` works in double precision and detects singular matrices. |
+| Transforms and view | `translate`, `scale`, `trs`, `look_at` | Partly 4 lanes | Every object and every camera needs a matrix. | `look_at` still works if the view direction is parallel to the up vector. |
+| Projections | `perspective_zo`, `ortho_zo` | – | Vulkan uses the depth range [0, 1], OpenGL uses [−1, 1]. | The matrices fit Vulkan without a correction matrix or a macro. |
+| Reverse-Z | `perspective_rz`, `perspective_rz_inf`, `ortho_rz` | – | Standard depth loses precision far from the camera. | Much less z-fighting in large scenes with a floating-point depth buffer. |
+| **Many entities** | | | | |
+| Batch transforms | `batch::trs_update` | Full width | Building matrices one by one is slow for thousands of entities. | Up to 7.6× faster than scalar with AVX-512. |
+| Batch culling | `batch::frustum_cull_sphere` | Full width | Hidden objects should not cost draw calls. | 8× to 19× faster than scalar for a box with AVX-512, depending on the visibility. |
+| Batch distances | `batch::distance_sq` | Full width | Level of detail, sorting and range checks need many distances. | One call covers a whole array. Up to 1.8× faster than scalar with AVX-512. |
+| Any array alignment | Separate float arrays, any count | Full width | Engine data is rarely aligned to 64 bytes. | You pass existing arrays without copying them. |
+| **Reliability** | | | | |
+| Reproducible results | Same bits on every platform for all batch kernels and most functions | – | Lockstep multiplayer and replays break if two machines differ in one bit. | You can build a simulation on the functions listed in [SPEC.md](SPEC.md#41-reproducible-results). |
+| Safe fallbacks | Zero or identity for the invalid inputs in the [edge-case guide](SPEC_EDGE_CASES.md) | – | One NaN can spread through a whole scene. | Release builds keep running. In Debug, `inverse` and the projections stop with an assertion. |
+| Fast math | `-ffast-math`, `-ffinite-math-only` and `/fp:fast` | – | Many engines use these options, and they remove ordinary checks for NaN. | All safe fallbacks still work. Files with and without fast math can share one program. |
+| **Integration** | | | | |
+| Header-only | Five public headers, C++17 | – | Engines have their own build systems. | You add one include path. There is no library to build or link. |
+| Scalar backend | Automatic, or `GMV_FORCE_SCALAR=1` | Not used | Some targets have no supported SIMD. | The same code compiles without xsimd. |
+| Wide platform support | Windows, Linux, macOS, Android, iOS, WebAssembly | SSE2 to AVX-512, NEON, SVE, WebAssembly | One engine often ships on several platforms. | One API everywhere. The [profiles](#profiles) show what each target needs. |
+| GLM-style names | `gmv::compat` with `lookAt`, `mix`, `mat4_cast` and more | Same as the function behind it | Existing code often uses GLM. | Less to rewrite when you move from GLM. |
+
+The speedups come from the [benchmarks](BENCHMARKS.md#current-results-in-every-mode) on one laptop.
+
 ## Dependency downloads
 
 **CMake fetches enabled dependencies from GitHub during configuration.** The first configure needs network access unless you provide local sources. CMake uses FetchContent and verifies each archive against its pinned SHA-256 hash in [CMakeLists.txt](CMakeLists.txt). Sources and download metadata go into `./third-party`.
@@ -26,7 +60,7 @@ Set `-DGMV_TESTS=OFF` for a library-only build. The default library build fetche
 
 ## Build and test
 
-Use CMake 3.25 or later, Ninja and a C++17 compiler. GCC 9, Clang 10 and MSVC 19.29 are the oldest supported versions. On Windows, use an x64 MSVC Developer PowerShell or Developer Command Prompt. If MinGW is also on the `PATH`, add `-DCMAKE_CXX_COMPILER=cl` when you configure any preset other than `windows-msvc`. To use clang-cl, add `-DCMAKE_CXX_COMPILER=clang-cl`. The examples use the Windows release profile. Substitute a matching preset on other hosts.
+Use CMake 3.25 or later, Ninja and a C++17 compiler. GCC 9, Clang 10 and MSVC 19.29 are the oldest supported versions. On Windows, use an x64 MSVC Developer PowerShell or Developer Command Prompt. To work in Git Bash, open the x64 Native Tools Command Prompt and run `"C:\Program Files\Git\bin\bash.exe" -l` there. If MinGW is also on the `PATH`, add `-DCMAKE_CXX_COMPILER=cl` when you configure any preset other than `windows-msvc`. To use clang-cl, add `-DCMAKE_CXX_COMPILER=clang-cl`. The examples use the Windows release profile. Substitute a matching preset on other hosts.
 
 ```sh
 cmake --preset windows-msvc
@@ -50,7 +84,7 @@ cmake --build --preset windows-msvc --target clean-deps
 
 The default CMake profile supplies xsimd 14. Direct header users get the scalar implementation automatically when compatible xsimd headers or a supported four-lane target are absent. Selection happens at compile time. Use a baseline target for portable executables. Build ISA-specific binaries for machines that support the requested features.
 
-To test without xsimd, use the scalar preset. It applies `GMV_FORCE_SCALAR=1` to consumers of `gmv::gmv`. For direct includes, define that macro consistently across the binary to force scalar execution even when xsimd is installed. Check `gmv::kUseSimd` and `gmv::batch::kLanes` for the selected implementation. Use precise floating-point settings including `-ffp-contract=off` on GCC or Clang to preserve plane comparison order. The headers stop a build that uses `-ffast-math` or `/fp:fast`. For WebAssembly, compile with `-msimd128`, or gmv selects the scalar implementation. The edge-case guide lists all [platform requirements](SPEC_EDGE_CASES.md#platform-requirements).
+To test without xsimd, use the scalar preset. It applies `GMV_FORCE_SCALAR=1` to consumers of `gmv::gmv`. For direct includes, define that macro consistently across the binary to force scalar execution even when xsimd is installed. Check `gmv::kUseSimd` and `gmv::batch::kLanes` for the selected implementation. GCC and Clang need `-ffp-contract=off`, which the CMake target passes. Files compiled with `-ffast-math`, `-ffinite-math-only` or `/fp:fast` need no other option. The guide to [fast math](SPEC_EDGE_CASES.md#fast-math) explains what changes there. For WebAssembly, compile with `-msimd128`, or gmv selects the scalar implementation. The edge-case guide lists all [platform requirements](SPEC_EDGE_CASES.md#platform-requirements).
 
 ```sh
 cmake --preset scalar -DGMV_TESTS=ON
@@ -58,6 +92,19 @@ cmake --build --preset scalar
 ctest --preset scalar
 cmake --build --preset scalar --target benchmark
 ```
+
+## Performance
+
+Median time per call, and the speedup over the scalar mode. Lower times are faster.
+
+| Kernel | Entities | Scalar | SSE2 | SSE4.2 | AVX2 | AVX-512 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| TRS update | 257 | 1,326 ns | 368 ns (3.6×) | 368 ns (3.6×) | 211 ns (6.3×) | 174 ns (7.6×) |
+| Culling, axis-aligned box | 100,003 | 472 µs | 81 µs (5.8×) | 81 µs (5.8×) | 46 µs (10.4×) | 35 µs (13.5×) |
+| Culling, general frustum | 100,003 | 569 µs | 193 µs (3.0×) | 184 µs (3.1×) | 90 µs (6.3×) | 51 µs (11.2×) |
+| `mat4 * mat4` | 1 | 81 ns | 13 ns (6.3×) | 14 ns (6.0×) | 12 ns (6.8×) | 16 ns (4.9×) |
+
+The numbers come from MSVC 19.50 on an Intel Core i7-1180G7 laptop. Fast math (`/fp:fast`) takes about the same time. Large TRS updates are limited by memory, so wider registers help most in arrays that fit in the cache. [BENCHMARKS.md](BENCHMARKS.md) has every mode with and without fast math, all kernels, single objects and the method.
 
 ## Profiles
 
@@ -73,11 +120,11 @@ cmake --build --preset scalar --target benchmark
 | `ios-simulator`, `ios-arm64` | Xcode and Ninja, iOS 15 or later, arm64. Use a booted simulator for CTest. Device builds require a locally signed host for execution. |
 | `wasm` | WebAssembly SIMD with Emscripten. Set `EMSDK` to the emsdk folder. CTest runs both programs in Node.js. |
 
-Use `cmake --list-presets` for the available configure profiles. The benchmark prints the active backend and median microseconds over nine samples. It checks distances, TRS coefficients and visibility bytes against scalar calculations for 1, 257 and 100,003 entities. Offset 0 means 64-byte alignment and offset 1 shifts float buffers by one element. The shapes cover axis-aligned boxes, opposing oblique planes, general frusta with axis-aligned depth and six fully oblique planes. See [benchmark results and methodology](BENCHMARKS.md).
+Use `cmake --list-presets` for the available configure profiles. The benchmark prints the active backend and median microseconds over nine samples. It checks distances, TRS coefficients and visibility bytes against scalar calculations for 1, 257 and 100,003 entities. Offset 0 means 64-byte alignment and offset 1 shifts float buffers by one element. The shapes cover axis-aligned boxes, opposing oblique planes, general frusta with axis-aligned depth and six fully oblique planes. A second list shows the nanoseconds per call of functions for single objects. See [benchmark results and methodology](BENCHMARKS.md).
 
 ## Continuous integration
 
-[The workflow](.github/workflows/ci.yml) runs for pushes to `main` and for pull requests. It tests the presets on Linux and Windows for x64 and arm64, and on macOS, the iOS simulator and WebAssembly. Under QEMU it tests SVE, Armv7, RISC-V and big-endian s390x. Further jobs cover GCC 9 and Clang 10, flush-to-zero mode, direct use of the headers and the documentation. The Android and iOS device programs are compiled but not run. The `All checks` job succeeds only if every other job does.
+[The workflow](.github/workflows/ci.yml) runs for pushes to `main` and for pull requests. It tests the presets on Linux and Windows for x64 and arm64, and on macOS, the iOS simulator and WebAssembly. Under QEMU it tests SVE, Armv7, RISC-V and big-endian s390x. Further jobs cover GCC 9 and Clang 10, flush-to-zero mode, direct use of the headers, whole programs with fast math and the documentation. The Android and iOS device programs are compiled but not run. The `All checks` job succeeds only if every other job does.
 
 ## VS Code
 
@@ -87,7 +134,7 @@ Use **Tasks: Run Task** for `gmv: Configure and fetch`, `gmv: Build dependencies
 
 ## Use
 
-Link `gmv::gmv` from a CMake subproject or add `dist/include` to your include path. Use consistent ISA flags throughout a binary and preserve precise floating-point semantics.
+Link `gmv::gmv` from a CMake subproject or add `dist/include` to your include path. Use consistent ISA flags throughout a binary. Files with and without fast math may share it.
 
 ```cpp
 #include <gmv/gmv_compat.h>

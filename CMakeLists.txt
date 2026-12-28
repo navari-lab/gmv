@@ -39,12 +39,32 @@ if(MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     set(clang_cl ON)
 endif()
 
+# Plane classification must round in the same order across lanes and tails. A
+# target with fast math does not need the option. It can set the target property
+# GMV_FAST_MATH, so the compiler may still fuse in the other code of that target.
+# The property also defines the macro GMV_FAST_MATH for the headers, because some
+# compilers do not report every fast-math option. The value may be a generator
+# expression such as $<CONFIG:Release>.
 set(flags)
+set(fast "$<BOOL:$<GENEX_EVAL:$<TARGET_PROPERTY:GMV_FAST_MATH>>>")
+set(precise "$<NOT:${fast}>")
 if(clang_cl)
-    list(APPEND flags /clang:-ffp-contract=off)
+    list(APPEND flags "$<${precise}:/clang:-ffp-contract=off>")
 elseif(NOT MSVC)
-    # Plane classification must round in the same order across lanes and tails.
-    list(APPEND flags -ffp-contract=off)
+    list(APPEND flags "$<${precise}:-ffp-contract=off>")
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # Clang warns if that option changes a part of -ffast-math or -ffp-model. The
+    # warning had another name before Clang 18.
+    include(CheckCXXCompilerFlag)
+    foreach(name IN ITEMS overriding-option overriding-t-option)
+        string(MAKE_C_IDENTIFIER "GMV_WNO_${name}" known)
+        check_cxx_compiler_flag(-Wno-${name} ${known})
+        if(${known})
+            list(APPEND flags "$<${precise}:-Wno-${name}>")
+            break()
+        endif()
+    endforeach()
 endif()
 
 if(GMV_ISA STREQUAL "sse42" AND MSVC AND NOT clang_cl)
@@ -76,6 +96,8 @@ elseif(NOT GMV_ISA MATCHES "^(baseline|scalar)$")
 endif()
 # Only C++ sources take these flags. A consumer may also contain NASM or Swift.
 target_compile_options(gmv INTERFACE "$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:${flags}>")
+target_compile_definitions(gmv INTERFACE
+    "$<$<AND:$<COMPILE_LANGUAGE:CXX,OBJCXX>,${fast}>:GMV_FAST_MATH=1>")
 
 if(PROJECT_IS_TOP_LEVEL)
     add_custom_target(dist
@@ -106,14 +128,22 @@ if(GMV_TESTS)
         add_dependencies(build-deps Catch2WithMain)
     endif()
 
-    add_executable(gmv_tests tests/test_gmv_oracle.cc tests/test_gmv_edges.cc tests/test_gmv_glm.cc)
+    # One file uses fast math. The tests compare it with the rest of the program.
+    add_library(gmv_fast_math OBJECT tests/fast_math_calls.cc)
+    target_link_libraries(gmv_fast_math PRIVATE gmv::gmv)
+    add_executable(gmv_tests tests/test_gmv_oracle.cc tests/test_gmv_edges.cc tests/test_gmv_glm.cc
+        tests/test_gmv_fast_math.cc $<TARGET_OBJECTS:gmv_fast_math>)
     target_include_directories(gmv_tests SYSTEM PRIVATE "${glm_SOURCE_DIR}")
     target_link_libraries(gmv_tests PRIVATE gmv::gmv Catch2::Catch2WithMain)
-    set_target_properties(gmv_tests PROPERTIES CXX_EXTENSIONS OFF)
+    # The property takes generator expressions. An unevaluated one would count as ON.
+    set_target_properties(gmv_tests PROPERTIES CXX_EXTENSIONS OFF GMV_FAST_MATH "$<BOOL:OFF>")
+    set_target_properties(gmv_fast_math PROPERTIES CXX_EXTENSIONS OFF GMV_FAST_MATH ON)
     if(MSVC)
         target_compile_options(gmv_tests PRIVATE /W4 /permissive- /fp:precise)
+        target_compile_options(gmv_fast_math PRIVATE /W4 /permissive- /fp:fast)
     else()
         target_compile_options(gmv_tests PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(gmv_fast_math PRIVATE -Wall -Wextra -Wpedantic -ffast-math)
     endif()
     # An explicit profile must not fall back to another backend unnoticed.
     set(backend_sse42 sse4.2)
@@ -164,7 +194,7 @@ if(GMV_TESTS)
             target_compile_options(Catch2 PRIVATE /fsanitize=address)
             target_compile_options(Catch2WithMain PRIVATE /fsanitize=address)
         endif()
-        foreach(target IN ITEMS gmv_tests gmv_bench)
+        foreach(target IN ITEMS gmv_tests gmv_fast_math gmv_bench)
             if(MSVC)
                 target_compile_options(${target} PRIVATE /fsanitize=address)
                 target_link_options(${target} PRIVATE /INCREMENTAL:NO)

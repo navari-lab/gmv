@@ -42,6 +42,8 @@ using gmv::transpose;
 using gmv::inverse;
 using gmv::value_ptr;
 
+GMV_DETAIL_BEGIN_FUNCTIONS
+
 [[nodiscard]] inline vec4 mix(const vec4& a, const vec4& b, float t) noexcept { return gmv::lerp(a, b, t); }
 [[nodiscard]] inline mat4 mat4_cast(const quat& q) noexcept { return gmv::to_mat4(q); }
 
@@ -57,9 +59,13 @@ using gmv::value_ptr;
     return gmv::look_at(eye, target, up);
 }
 
+GMV_DETAIL_END_FUNCTIONS
+
 }  // namespace gmv::compat
 
 namespace gmv {
+
+GMV_DETAIL_BEGIN_FUNCTIONS
 
 // Vulkan-native [0, 1] default projections.
 [[nodiscard]] inline mat4 perspective(float fov_y_rad, float aspect, float z_near, float z_far) noexcept {
@@ -70,6 +76,8 @@ namespace gmv {
                                 float z_near, float z_far) noexcept {
     return gmv::ortho_zo(left, right, bottom, top, z_near, z_far);
 }
+
+GMV_DETAIL_END_FUNCTIONS
 
 }  // namespace gmv
 

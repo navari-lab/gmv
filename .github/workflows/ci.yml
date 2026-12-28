@@ -263,9 +263,11 @@ jobs:
           for header in inc/gmv/*.h; do
             for std in 17 20 23; do
               for backend in -DGMV_FORCE_SCALAR=1 -isystemdist/include; do
-                echo "$header, C++$std, $backend"
-                echo "#include \"$header\"" | $CXX -x c++ - -std=c++$std "$backend" -I. -fsyntax-only -fno-exceptions -fno-rtti \
-                  -Werror -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wdouble-promotion -Wundef
+                for math in -ffp-contract=off -ffast-math; do
+                  echo "$header, C++$std, $backend, $math"
+                  echo "#include \"$header\"" | $CXX -x c++ - -std=c++$std "$backend" "$math" -I. -fsyntax-only -fno-exceptions -fno-rtti \
+                    -Werror -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wdouble-promotion -Wundef
+                done
               done
             done
           done
@@ -277,12 +279,16 @@ jobs:
           tmp/scalar > tmp/scalar.txt
           grep -x 'Backend sse2' tmp/simd.txt
           grep -x 'Backend scalar' tmp/scalar.txt
-      - name: Fast-math is rejected
+      - name: A whole program with fast math
         run: |
-          if echo '#include <gmv/gmv_types.h>' | $CXX -x c++ - -std=c++17 -ffast-math -Iinc -fsyntax-only 2> tmp/error.txt; then
-            exit 1
-          fi
-          grep 'gmv requires precise floating point' tmp/error.txt
+          for backend in dist/include inc; do
+            for math in -ffinite-math-only -ffast-math; do
+              $CXX -std=c++17 -O2 $math -I$backend tools/benchmark.cc -o tmp/fast
+              tmp/fast
+            done
+            $CXX -std=c++17 -O2 -funsafe-math-optimizations -DGMV_FAST_MATH=1 -I$backend tools/benchmark.cc -o tmp/fast
+            tmp/fast
+          done
       - name: CMake subproject
         run: |
           mkdir tmp/app

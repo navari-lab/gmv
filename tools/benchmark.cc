@@ -1,4 +1,5 @@
-// Standalone deterministic batch benchmark and scalar correctness gate.
+// Standalone deterministic benchmark. It also checks the batch kernels against
+// scalar calculations.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -6,14 +7,18 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "gmv/gmv_batch.h"
+#include "gmv/gmv_transform.h"
 
 namespace {
 
 using namespace gmv::batch;
 constexpr std::size_t kCount = 100003;
+// Few enough objects for the cache
+constexpr std::size_t kObjects = 256;
 struct Buffer {
     std::vector<float> storage;
     float* data = nullptr;
@@ -182,6 +187,70 @@ int run(std::size_t count, std::size_t offset, float extent, Shape shape = Shape
     return 0;
 }
 
+// Times a function that works on one object per call.
+template <typename Function>
+bool run_single(const char* name, Function function) {
+    using Result = decltype(function(std::size_t(0)));
+    std::vector<Result> results(kObjects);
+    const double time = median_us(kObjects, [&] {
+        for (std::size_t i = 0; i < kObjects; ++i) {
+            results[i] = function(i);
+        }
+    });
+    for (const Result& result : results) {
+        float values[sizeof(Result) / sizeof(float)];
+        std::memcpy(values, &result, sizeof(values));
+        for (const float value : values) {
+            if (!(std::fabs(value) <= 10000.0f)) {
+                std::fprintf(stderr, "Unexpected result of %s\n", name);
+                return false;
+            }
+        }
+    }
+    std::printf("%s %.1f\n", name, 1000 * time / kObjects);
+    return true;
+}
+
+bool run_singles() {
+    struct Input {
+        gmv::vec3 position;
+        gmv::vec3 target;
+        gmv::vec3 scale;
+        gmv::quat rotation;
+        gmv::quat next;
+        gmv::vec4 point;
+        gmv::mat4 model;
+        float t;
+    };
+    std::vector<Input> inputs(kObjects);
+    for (std::size_t i = 0; i < kObjects; ++i) {
+        Input& in = inputs[i];
+        in.position = {float(i % 101) - 50, float(i % 53) - 26, float(i % 67) - 33};
+        in.target = {float(i % 13) + 60, float(i % 7), float(i % 11)};
+        in.scale = {float(i % 5) + 1, float(i % 7) * 0.25f + 0.5f, 1.5f};
+        const float angle = float(i) * gmv::kPi / float(2 * kObjects);
+        in.rotation = gmv::quat(std::sin(angle), 0, 0, std::cos(angle));
+        in.next = gmv::quat(0, std::sin(angle), 0, std::cos(angle));
+        in.point = gmv::vec4(in.target, 1);
+        in.model = gmv::trs(in.position, in.rotation, in.scale);
+        in.t = float(i) / float(kObjects);
+    }
+    const auto next = [&](std::size_t i) -> const Input& { return inputs[(i + 1) % kObjects]; };
+    const gmv::vec3 up(0, 1, 0);
+    std::puts("function ns");
+    return run_single("cross", [&](std::size_t i) { return gmv::cross(inputs[i].position, inputs[i].target); }) &&
+           run_single("normalize", [&](std::size_t i) { return gmv::normalize(inputs[i].target); }) &&
+           run_single("lerp", [&](std::size_t i) { return gmv::lerp(inputs[i].point, next(i).point, inputs[i].t); }) &&
+           run_single("nlerp", [&](std::size_t i) { return gmv::nlerp(inputs[i].rotation, inputs[i].next, inputs[i].t); }) &&
+           run_single("slerp", [&](std::size_t i) { return gmv::slerp(inputs[i].rotation, inputs[i].next, inputs[i].t); }) &&
+           run_single("mul(mat4,vec4)", [&](std::size_t i) { return gmv::mul(inputs[i].model, inputs[i].point); }) &&
+           run_single("mul(mat4,mat4)", [&](std::size_t i) { return gmv::mul(inputs[i].model, next(i).model); }) &&
+           run_single("trs", [&](std::size_t i) { return gmv::trs(inputs[i].position, inputs[i].rotation, inputs[i].scale); }) &&
+           run_single("inverse", [&](std::size_t i) { return gmv::inverse(inputs[i].model); }) &&
+           run_single("look_at", [&](std::size_t i) { return gmv::look_at(inputs[i].position, inputs[i].target, up); }) &&
+           run_single("perspective_rz", [&](std::size_t i) { return gmv::perspective_rz(1 + inputs[i].t, 1.5f, 0.1f, 100); });
+}
+
 }  // namespace
 
 int main() {
@@ -203,5 +272,5 @@ int main() {
             return 1;
         }
     }
-    return 0;
+    return run_singles() ? 0 : 1;
 }
