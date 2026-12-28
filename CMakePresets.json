@@ -114,6 +114,11 @@
       }
     },
     {
+      "name": "scalar",
+      "inherits": "base",
+      "cacheVariables": {"GMV_ISA": "scalar"}
+    },
+    {
       "name": "sse42",
       "inherits": "base",
       "cacheVariables": {
@@ -159,6 +164,7 @@
     {"name": "ios-arm64", "configurePreset": "ios-arm64", "configuration": "Release"},
     {"name": "ios-simulator", "configurePreset": "ios-simulator", "configuration": "Release"},
     {"name": "android-arm64", "configurePreset": "android-arm64"},
+    {"name": "scalar", "configurePreset": "scalar"},
     {"name": "sse42", "configurePreset": "sse42"},
     {"name": "avx2", "configurePreset": "avx2"},
     {"name": "avx512", "configurePreset": "avx512"},
@@ -174,6 +180,7 @@
     {"name": "macos-arm64", "configurePreset": "macos-arm64", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
     {"name": "ios-simulator", "configurePreset": "ios-simulator", "configuration": "Release", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
     {"name": "android-arm64", "configurePreset": "android-arm64", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
+    {"name": "scalar", "configurePreset": "scalar", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
     {"name": "sse42", "configurePreset": "sse42", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
     {"name": "avx2", "configurePreset": "avx2", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
     {"name": "avx512", "configurePreset": "avx512", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},

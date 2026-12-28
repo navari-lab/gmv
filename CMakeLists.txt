@@ -4,30 +4,39 @@ project(gmv VERSION 1.0.0 LANGUAGES CXX)
 include(FetchContent)
 option(GMV_TESTS "Build the RC verification suite" ${PROJECT_IS_TOP_LEVEL})
 option(GMV_SANITIZE "Enable ASan and, where supported, UBSan" OFF)
-set(GMV_ISA "baseline" CACHE STRING "Target ISA: baseline, sse42, avx2, avx512, arm64, sve")
-set_property(CACHE GMV_ISA PROPERTY STRINGS baseline sse42 avx2 avx512 arm64 sve)
+set(GMV_ISA "baseline" CACHE STRING "Target ISA: baseline, scalar, sse42, avx2, avx512, arm64, sve")
+set_property(CACHE GMV_ISA PROPERTY STRINGS baseline scalar sse42 avx2 avx512 arm64 sve)
 
 set(FETCHCONTENT_BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third-party")
-FetchContent_Declare(xsimd
-    URL https://codeload.github.com/xtensor-stack/xsimd/tar.gz/refs/tags/14.0.0
-    URL_HASH SHA256=17de0236954955c10c09d6938d4c5f3a3b92d31be5dadd1d5d09fc1b15490dce
-    BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/xsimd"
-    SYSTEM)
-FetchContent_MakeAvailable(xsimd)
-
 add_library(gmv INTERFACE)
 add_library(gmv::gmv ALIAS gmv)
 target_compile_features(gmv INTERFACE cxx_std_17)
 target_include_directories(gmv INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/inc")
-target_link_libraries(gmv INTERFACE xsimd)
+if(GMV_ISA STREQUAL "scalar")
+    target_compile_definitions(gmv INTERFACE GMV_FORCE_SCALAR=1)
+else()
+    FetchContent_Declare(xsimd
+        URL https://codeload.github.com/xtensor-stack/xsimd/tar.gz/refs/tags/14.0.0
+        URL_HASH SHA256=17de0236954955c10c09d6938d4c5f3a3b92d31be5dadd1d5d09fc1b15490dce
+        BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/xsimd"
+        SYSTEM)
+    FetchContent_MakeAvailable(xsimd)
+    target_link_libraries(gmv INTERFACE xsimd)
+    install(DIRECTORY "${xsimd_SOURCE_DIR}/include/xsimd" DESTINATION include COMPONENT gmv)
+    install(FILES "${xsimd_SOURCE_DIR}/LICENSE" DESTINATION share/licenses/xsimd COMPONENT gmv)
+endif()
 
-install(DIRECTORY inc/gmv "${xsimd_SOURCE_DIR}/include/xsimd" DESTINATION include COMPONENT gmv)
+install(DIRECTORY inc/gmv DESTINATION include COMPONENT gmv)
 install(FILES LICENSE DESTINATION share/licenses/gmv COMPONENT gmv)
-install(FILES "${xsimd_SOURCE_DIR}/LICENSE" DESTINATION share/licenses/xsimd COMPONENT gmv)
 add_custom_target(dist
     COMMAND "${CMAKE_COMMAND}" --install "${CMAKE_CURRENT_BINARY_DIR}"
             --prefix "${CMAKE_CURRENT_SOURCE_DIR}/dist" --component gmv
     VERBATIM)
+
+if(NOT MSVC)
+    # Plane classification must round in the same order across lanes and tails.
+    target_compile_options(gmv INTERFACE -ffp-contract=off)
+endif()
 
 if(GMV_ISA STREQUAL "sse42" AND MSVC)
     if(MSVC_VERSION LESS 1944)
@@ -49,7 +58,7 @@ elseif(GMV_ISA STREQUAL "arm64" AND NOT MSVC)
     target_compile_options(gmv INTERFACE -march=armv8-a)
 elseif(GMV_ISA STREQUAL "sve" AND NOT MSVC)
     target_compile_options(gmv INTERFACE -march=armv8-a+sve -msve-vector-bits=256)
-elseif(NOT GMV_ISA STREQUAL "baseline")
+elseif(NOT GMV_ISA MATCHES "^(baseline|scalar)$")
     message(FATAL_ERROR "Unsupported GMV_ISA for this compiler: ${GMV_ISA}")
 endif()
 
